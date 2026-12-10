@@ -5,8 +5,9 @@
 # the rest of Hermes works without them.
 #  - dry run printed and saved first (logs/45-brew-dry-run.txt)
 #  - formulae BREW_FORMULAE, then the LibreOffice cask into ~/Applications (--appdir)
-#  - HOMEBREW_NO_AUTO_UPDATE / NO_INSTALL_CLEANUP / NO_INSTALL_UPGRADE (lib.sh): nothing else on the Mac is
-#    updated, cleaned up or upgraded as a side effect
+#  - `brew update` first (refreshes the list of available versions only), then HOMEBREW_NO_AUTO_UPDATE /
+#    NO_INSTALL_CLEANUP / NO_INSTALL_UPGRADE (lib.sh): nothing else on the Mac is cleaned up or upgraded
+#  - a listed tool already installed below its floor is upgraded (that tool only)
 #  - BREW_MIN_VERSIONS floors checked; `brew services list` must not gain anything
 # Never touches Homebrew packages outside the listed ones. 5-20 minutes; run it detached.
 source "$(dirname "$0")/lib.sh"
@@ -27,6 +28,18 @@ BV="$(brew --version 2>/dev/null | head -1)"; ok "$BV (owned by this user)"
 read -r -a FORMULAE <<< "$(lock BREW_FORMULAE)"
 read -r -a CASKS <<< "$(lock BREW_CASKS)"
 SVC_BEFORE="$(brew services list 2>/dev/null | awk 'NR>1{print $1}' | sort)"
+
+# --- Refresh Homebrew's package list -----------------------------------------------------------------------
+# HOMEBREW_NO_AUTO_UPDATE (lib.sh) stops `brew install` from refreshing the list on its own, so an old local
+# list would install old versions (seen on a real install: a months-old list gave a tool below its floor).
+# `brew update` only refreshes the list of available versions; it installs and upgrades nothing.
+info "Refreshing Homebrew's package list (log: logs/45-brew-update.log)"
+if brew update > "$LOG_DIR/45-brew-update.log" 2>&1; then
+  ok "Homebrew package list is current"
+else
+  tail -10 "$LOG_DIR/45-brew-update.log" | _redact
+  warn "Could not refresh Homebrew's package list (log: logs/45-brew-update.log). Installing from the list already on this Mac; a version check below may fail."
+fi
 
 # --- What is missing ---------------------------------------------------------------------------------------
 MISSING=()
@@ -69,12 +82,26 @@ fi
 # --- Every listed tool present and at least the tested version -------------------------------------------------
 for f in "${FORMULAE[@]}"; do [ -n "$(brew list --versions "$f" 2>/dev/null)" ] || fail "$f is not installed after brew install."; done
 IFS='|' read -r -a FLOORS <<< "$(lock BREW_MIN_VERSIONS)"
+# A listed tool already installed below its floor (an earlier install, or this Mac's own copy) is upgraded,
+# that tool only. Tools outside the kit's list are never upgraded.
+LOW=()
+for e in "${FLOORS[@]}"; do
+  name="${e% *}"; want="${e##* }"
+  case " ${FORMULAE[*]} " in *" $name "*) ;; *) continue ;; esac
+  got="$(brew list --versions "$name" 2>/dev/null | awk '{print $NF}')"; got="${got%%_*}"
+  [ -n "$got" ] && ! ver_ge "$got" "$want" && LOW+=("$name")
+done
+if [ ${#LOW[@]} -gt 0 ]; then
+  info "Upgrading ${LOW[*]} (installed below the tested version; log: logs/45-brew-upgrade.log)"
+  brew upgrade "${LOW[@]}" > "$LOG_DIR/45-brew-upgrade.log" 2>&1 \
+    || { tail -25 "$LOG_DIR/45-brew-upgrade.log" | _redact; fail "brew upgrade ${LOW[*]} failed (log: logs/45-brew-upgrade.log). Hermes itself is fine; continue with the next steps and report this."; }
+fi
 VERS=""
 for e in "${FLOORS[@]}"; do
   name="${e% *}"; want="${e##* }"
   got="$(brew list --versions "$name" 2>/dev/null | awk '{print $NF}')"; got="${got%%_*}"
   [ -n "$got" ] || fail "$name is not installed (it should come with ${FORMULAE[*]})."
-  ver_ge "$got" "$want" || fail "$name $got is older than the minimum $want (security fixes). Don't run brew upgrade on your own; ask the person who shared this kit with you."
+  ver_ge "$got" "$want" || fail "$name $got is older than $want, the version this kit was tested with. Hermes itself is fine; continue with the next steps and report this."
   VERS="$VERS $name $got;"
 done
 ok "Versions at or above the floors:$VERS"

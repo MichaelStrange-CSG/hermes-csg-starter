@@ -8,7 +8,7 @@ things `START-HERE.md` lists under "What only the user can do".
 You need a tool that can run commands on their computer. If you can only chat (no shell), tell them to open
 the Claude desktop app, click **Code**, choose **Local**, and paste the same link there.
 
-## 1. Get the kit (current release: v1.2.0)
+## 1. Get the kit (current release: v1.2.1)
 
 **If you're already inside a copy of this kit** (this file sits in your working folder because the user
 unzipped it or opened the folder), skip the download: that folder is KIT.
@@ -18,11 +18,11 @@ if the folder already exists: it holds the logs of an earlier attempt, and the s
 left off.
 
 - macOS, or Windows Git Bash:
-  `cd ~ && [ -d hermes-csg-starter-1.2.0 ] || curl -fsSL --http1.1 --retry 4 --retry-delay 15 https://codeload.github.com/MichaelStrange-CSG/hermes-csg-starter/tar.gz/refs/tags/v1.2.0 | tar -xz`
+  `cd ~ && [ -d hermes-csg-starter-1.2.1 ] || curl -fsSL --http1.1 --retry 4 --retry-delay 15 https://codeload.github.com/MichaelStrange-CSG/hermes-csg-starter/tar.gz/refs/tags/v1.2.1 | tar -xz`
 - Windows PowerShell:
-  `cd ~; if (-not (Test-Path hermes-csg-starter-1.2.0)) { curl.exe -fsSL --http1.1 --retry 4 --retry-delay 15 -o hcs.tgz https://codeload.github.com/MichaelStrange-CSG/hermes-csg-starter/tar.gz/refs/tags/v1.2.0; tar.exe -xzf hcs.tgz; Remove-Item hcs.tgz }`
+  `cd ~; if (-not (Test-Path hermes-csg-starter-1.2.1)) { curl.exe -fsSL --http1.1 --retry 4 --retry-delay 15 -o hcs.tgz https://codeload.github.com/MichaelStrange-CSG/hermes-csg-starter/tar.gz/refs/tags/v1.2.1; tar.exe -xzf hcs.tgz; Remove-Item hcs.tgz }`
 
-KIT is then `~/hermes-csg-starter-1.2.0` on macOS, or `%USERPROFILE%\hermes-csg-starter-1.2.0` on Windows.
+KIT is then `~/hermes-csg-starter-1.2.1` on macOS, or `%USERPROFILE%\hermes-csg-starter-1.2.1` on Windows.
 It contains `START-HERE.md`.
 
 ## 2. Install
@@ -31,7 +31,7 @@ Read `KIT/START-HERE.md` in full and follow it exactly. Every install step is a 
 them in order, stop on any FAIL, and finish with a short personality interview and an install report.
 
 Use the full path to KIT in every command and file path (for example
-`bash ~/hermes-csg-starter-1.2.0/scripts/mac/00-preflight.sh`). Some agents reset the working folder
+`bash ~/hermes-csg-starter-1.2.1/scripts/mac/00-preflight.sh`). Some agents reset the working folder
 between commands.
 
 ## Rules that matter most
