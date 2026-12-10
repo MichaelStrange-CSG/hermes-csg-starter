@@ -1,0 +1,364 @@
+diff --git a/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx b/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx
+new file mode 100644
+index 0000000000..237f90414f
+--- /dev/null
++++ b/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx
+@@ -0,0 +1,119 @@
++// LOCAL PATCH (S56 chat date dividers) tests.
++import { render, screen } from '@testing-library/react'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++
++import { DateDivider, dayKey, dayKeyDate, formatDividerDate, groupDividerDays, relativeDayWord } from './date-divider'
++import type { MessageGroup } from './list'
++
++describe('dayKey', () => {
++  it('keys by local calendar day', () => {
++    expect(dayKey(new Date(2026, 10, 2, 0, 0, 1))).toBe('2026-11-02')
++    expect(dayKey(new Date(2026, 10, 2, 23, 59, 59))).toBe('2026-11-02')
++    expect(dayKey(new Date(2026, 10, 3, 0, 0, 0))).toBe('2026-11-03')
++  })
++
++  it('returns empty for missing or invalid dates', () => {
++    expect(dayKey(undefined)).toBe('')
++    expect(dayKey(null)).toBe('')
++    expect(dayKey(new Date(Number.NaN))).toBe('')
++    expect(dayKey(0)).toBe('')
++  })
++
++  it('round-trips through dayKeyDate', () => {
++    expect(dayKey(dayKeyDate('2026-03-08'))).toBe('2026-03-08')
++    expect(dayKeyDate('nope')).toBeNull()
++  })
++})
++
++describe('formatDividerDate', () => {
++  const cases: [number, number, number, string][] = [
++    [2026, 10, 1, 'Sunday, November 1st, 2026'],
++    [2026, 10, 2, 'Monday, November 2nd, 2026'],
++    [2026, 10, 3, 'Tuesday, November 3rd, 2026'],
++    [2026, 10, 4, 'Wednesday, November 4th, 2026'],
++    [2026, 10, 11, 'Wednesday, November 11th, 2026'],
++    [2026, 10, 12, 'Thursday, November 12th, 2026'],
++    [2026, 10, 13, 'Friday, November 13th, 2026'],
++    [2026, 10, 21, 'Saturday, November 21st, 2026'],
++    [2026, 10, 22, 'Sunday, November 22nd, 2026'],
++    [2026, 10, 23, 'Monday, November 23rd, 2026'],
++    [2025, 11, 31, 'Wednesday, December 31st, 2025']
++  ]
++
++  it.each(cases)('writes %i-%i-%i in full with an ordinal', (y, m, d, expected) => {
++    expect(formatDividerDate(new Date(y, m, d, 12), 'en-US')).toBe(expected)
++  })
++
++  it('uses the locale full date without English ordinals elsewhere', () => {
++    const text = formatDividerDate(new Date(2026, 10, 2, 12), 'de-DE')
++
++    expect(text).toContain('2026')
++    expect(text).not.toMatch(/\d(st|nd|rd|th)\b/)
++  })
++})
++
++describe('relativeDayWord', () => {
++  it('names today and yesterday only', () => {
++    expect(relativeDayWord('2026-11-04', '2026-11-04', 'en-US')).toBe('Today')
++    expect(relativeDayWord('2026-11-03', '2026-11-04', 'en-US')).toBe('Yesterday')
++    expect(relativeDayWord('2026-11-02', '2026-11-04', 'en-US')).toBeNull()
++    expect(relativeDayWord('2026-11-05', '2026-11-04', 'en-US')).toBeNull()
++  })
++
++  it('crosses a month and a DST change', () => {
++    expect(relativeDayWord('2026-10-31', '2026-11-01', 'en-US')).toBe('Yesterday')
++    expect(relativeDayWord('2026-11-01', '2026-11-02', 'en-US')).toBe('Yesterday')
++  })
++})
++
++describe('groupDividerDays', () => {
++  const turn = (id: string, indices: number[]): MessageGroup => ({ id, indices, kind: 'turn', weight: 1 })
++  const solo = (id: string, index: number): MessageGroup => ({ id, index, kind: 'standalone', weight: 1 })
++
++  it('marks the first group and each later day change, by the group first message', () => {
++    const groups = [turn('a', [0, 1]), turn('b', [2, 3]), turn('c', [4, 5]), turn('d', [6, 7])]
++    // Turn c starts on the 3rd; its reply runs past midnight: stays under the 3rd.
++    const days = ['2026-11-02', '2026-11-02', '2026-11-02', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-04', '2026-11-04']
++
++    expect(groupDividerDays(groups, days)).toEqual(['2026-11-02', '', '2026-11-03', '2026-11-04'])
++  })
++
++  it('skips groups with no known time without resetting the day', () => {
++    const groups = [solo('a', 0), solo('b', 1), solo('c', 2)]
++
++    expect(groupDividerDays(groups, ['2026-11-02', '', '2026-11-02'])).toEqual(['2026-11-02', '', ''])
++  })
++
++  it('handles an empty transcript', () => {
++    expect(groupDividerDays([], [])).toEqual([])
++  })
++})
++
++describe('DateDivider', () => {
++  afterEach(() => {
++    vi.useRealTimers()
++  })
++
++  it('renders Today plus the full date', () => {
++    vi.useFakeTimers({ toFake: ['Date'] })
++    vi.setSystemTime(new Date(2026, 10, 4, 12, 30))
++    render(<DateDivider day="2026-11-04" />)
++
++    const separator = screen.getByRole('separator')
++
++    expect(separator.textContent).toContain('Today')
++    expect(separator.textContent).toContain('2026')
++    expect(separator.getAttribute('data-slot')).toBe('aui_date-divider')
++  })
++
++  it('renders an older day without a relative word', () => {
++    vi.useFakeTimers({ toFake: ['Date'] })
++    vi.setSystemTime(new Date(2026, 10, 4, 12, 30))
++    render(<DateDivider day="2026-11-02" />)
++
++    const text = screen.getByRole('separator').textContent ?? ''
++
++    expect(text).not.toContain('Today')
++    expect(text).not.toContain('Yesterday')
++  })
++})
+diff --git a/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx b/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx
+new file mode 100644
+index 0000000000..0d6282ea9f
+--- /dev/null
++++ b/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx
+@@ -0,0 +1,156 @@
++// LOCAL PATCH (chat date dividers, S56): a dated rule above the first
++// turn of each local day in the transcript, so a long chat shows where today
++// starts. Not upstream; drop this file and its two hooks in list.tsx to undo.
++import { type FC, useEffect, useState } from 'react'
++
++import type { MessageGroup } from './list'
++
++const pad = (n: number) => String(n).padStart(2, '0')
++
++/** Local calendar day as `YYYY-MM-DD`; '' for a missing or invalid date. */
++export function dayKey(value: Date | number | undefined | null): string {
++  if (value === undefined || value === null) {
++    return ''
++  }
++
++  const date = value instanceof Date ? value : new Date(value)
++
++  if (Number.isNaN(date.getTime()) || date.getTime() <= 0) {
++    return ''
++  }
++
++  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
++}
++
++/** Local noon of a `YYYY-MM-DD` key (noon keeps DST shifts off the day edge). */
++export function dayKeyDate(key: string): Date | null {
++  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key)
++
++  return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12) : null
++}
++
++const ORDINAL_SUFFIX: Record<string, string> = { few: 'rd', one: 'st', other: 'th', two: 'nd' }
++
++/**
++ * Full, unabbreviated date. English: "Monday, November 2nd, 2026".
++ * Other locales: the locale's own full date (no English ordinals).
++ */
++export function formatDividerDate(date: Date, locale?: string): string {
++  const format = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', weekday: 'long', year: 'numeric' })
++
++  if (!format.resolvedOptions().locale.toLowerCase().startsWith('en')) {
++    return format.format(date)
++  }
++
++  const rule = new Intl.PluralRules('en-US', { type: 'ordinal' }).select(date.getDate())
++
++  return format
++    .formatToParts(date)
++    .map(part => (part.type === 'day' ? `${part.value}${ORDINAL_SUFFIX[rule] ?? 'th'}` : part.value))
++    .join('')
++}
++
++/** "Today" / "Yesterday" in the app's locale, or null for older days. */
++export function relativeDayWord(key: string, todayKey: string, locale?: string): null | string {
++  const day = dayKeyDate(key)
++  const today = dayKeyDate(todayKey)
++
++  if (!day || !today) {
++    return null
++  }
++
++  const delta = Math.round((today.getTime() - day.getTime()) / 86_400_000)
++
++  if (delta !== 0 && delta !== 1) {
++    return null
++  }
++
++  const word = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(-delta, 'day')
++
++  return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1)
++}
++
++/**
++ * Which visible groups open a new day. Returns, per group, the day key to
++ * label it with, or '' for none. The first dated group always gets one (it
++ * heads the visible transcript); a group with no known time never does and
++ * never resets the running day.
++ */
++export function groupDividerDays(groups: readonly MessageGroup[], messageDays: readonly string[]): string[] {
++  let previous = ''
++
++  return groups.map(group => {
++    const first = group.kind === 'turn' ? group.indices[0] : group.index
++    const key = messageDays[first] ?? ''
++
++    if (!key || key === previous) {
++      return ''
++    }
++
++    previous = key
++
++    return key
++  })
++}
++
++const msUntilNextDay = () => {
++  const now = new Date()
++  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1)
++
++  return Math.max(1_000, next.getTime() - now.getTime())
++}
++
++/** Today's key, refreshed just after local midnight so "Today" can't go stale. */
++function useTodayKey(): string {
++  const [today, setToday] = useState(() => dayKey(new Date()))
++
++  useEffect(() => {
++    let timer = 0
++
++    const arm = () => {
++      timer = window.setTimeout(() => {
++        setToday(dayKey(new Date()))
++        arm()
++      }, msUntilNextDay())
++    }
++
++    arm()
++
++    return () => window.clearTimeout(timer)
++  }, [])
++
++  return today
++}
++
++export const DateDivider: FC<{ day: string }> = ({ day }) => {
++  const today = useTodayKey()
++  const date = dayKeyDate(day)
++
++  if (!date) {
++    return null
++  }
++
++  const full = formatDividerDate(date)
++  const relative = relativeDayWord(day, today)
++
++  return (
++    <div
++      aria-label={relative ? `${relative}, ${full}` : full}
++      className="flex select-none items-center gap-2.5 pb-(--conversation-turn-gap) pt-1"
++      data-slot="aui_date-divider"
++      role="separator"
++    >
++      <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-(--ui-stroke-tertiary)" />
++      <span aria-hidden="true" className="shrink-0 text-[0.71875rem] font-semibold text-(--ui-text-tertiary)">
++        {relative && (
++          <>
++            <span className="text-primary">{relative}</span>
++            {' · '}
++          </>
++        )}
++        {full}
++      </span>
++      <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-(--ui-stroke-tertiary)" />
++    </div>
++  )
++}
+diff --git a/apps/desktop/src/components/assistant-ui/thread/list.tsx b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+index 31fe6b5a9c..c8a910a3a5 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/list.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+@@ -46,6 +46,7 @@ import { isSecondaryWindow } from '@/store/windows'
+ import { MessageRenderBoundary } from '../message-render-boundary'
+ import { PendingApprovalStack } from '../tool/approval'
+ 
++import { DateDivider, dayKey, groupDividerDays } from './date-divider'
+ import { responseMessageRole, ResponseMessages } from './response-group'
+ import { holdSessionSwitching } from './session-switching'
+ import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
+@@ -446,6 +447,8 @@ export function turnRowKeys(rowKeySignature: string, structuralSignature: string
+ 
+ interface TurnRowProps {
+   components: ThreadMessageComponents
++  /** LOCAL PATCH (S56 date dividers): day key when this turn opens a new local day. */
++  dividerDay?: string
+   group: MessageGroup
+   resetKey: string
+   virtualized: boolean
+@@ -478,7 +481,7 @@ interface TurnRowProps {
+ // The live tail (newest turns) is exempt: virtualizing a turn whose final
+ // size hasn't been remembered yet snaps it to a stale height when it scrolls
+ // off, drifting stick-to-bottom up over old turns. See liveTailStart.
+-const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized }: TurnRowProps) {
++const TurnRow = memo(function TurnRow({ components, dividerDay, group, resetKey, virtualized }: TurnRowProps) {
+   return (
+     <div
+       className={cn(
+@@ -487,6 +490,8 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
+       )}
+       data-slot="aui_message-group"
+     >
++      {/* LOCAL PATCH (S56): inside the group so the sticky-prompt clip treats it like the turn's content. */}
++      {dividerDay && <DateDivider day={dividerDay} />}
+       <MessageRenderBoundary resetKey={resetKey}>
+         {group.kind === 'turn' ? (
+           <div
+@@ -529,6 +534,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+     s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
+   )
+ 
++  // LOCAL PATCH (S56 date dividers): each message's local day. Changes only
++  // when a message lands on a new day, so streaming ticks don't churn rows.
++  const daySignature = useAuiState(s => s.thread.messages.map(message => dayKey(message.createdAt)).join(','))
++
+   const { t } = useI18n()
+   // Row structure is memoized on the STRUCTURAL signature only, so streaming
+   // part-appends can't churn group identity (that would defeat the rows memo
+@@ -1584,19 +1593,25 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+   // changed (measured live: 865 wasted Block renders in one drag, walked to
+   // "MessageRenderBoundary (children only)" by explain()). With it, React
+   // bails out on element identity and a scroll flip re-renders nothing below.
++  const dividerDays = useMemo(
++    () => groupDividerDays(visibleGroups, daySignature ? daySignature.split(',') : []),
++    [visibleGroups, daySignature]
++  )
++
+   const rows = useMemo(() => {
+     const rowKeys = turnRowKeys(rowKeySignature, structuralSignature)
+ 
+     return visibleGroups.map((group, indexInVisible) => (
+       <TurnRow
+         components={components}
++        dividerDay={dividerDays[indexInVisible] || undefined}
+         group={group}
+         key={rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id}
+         resetKey={structuralSignature}
+         virtualized={indexInVisible < tailStart}
+       />
+     ))
+-  }, [visibleGroups, components, rowKeySignature, structuralSignature, tailStart])
++  }, [visibleGroups, components, dividerDays, rowKeySignature, structuralSignature, tailStart])
+ 
+   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
+   useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows })

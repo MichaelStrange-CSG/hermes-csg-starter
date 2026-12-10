@@ -1,0 +1,26 @@
+diff --git a/apps/desktop/src/i18n/overlay-gaps.json b/apps/desktop/src/i18n/overlay-gaps.json
+index edd720a53c..80e522f1da 100644
+--- a/apps/desktop/src/i18n/overlay-gaps.json
++++ b/apps/desktop/src/i18n/overlay-gaps.json
+@@ -943,6 +943,8 @@
+   "notifications.errors.storageFailure": ["ar","ja","ru","zh","zh-hant"],
+   "notifications.installMethodUnsupportedTitle": ["ar"],
+   "notifications.native.creditsTitle": ["ar"],
++  "notifications.native.waitingTitle": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
++  "notifications.native.waitingTitleNamed": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+   "notifications.sharedProfileWarning": ["de","es","fr"],
+   "notifications.updateReadyMessageAppInstaller": ["ar","de","es","fr","ja","ru","zh-hant"],
+   "notifications.voice.liveDelegationFailed": ["ar","ja","ru","zh-hant"],
+diff --git a/locales/_keys.desktop.json b/locales/_keys.desktop.json
+index de0147090f..52e96b75fa 100644
+--- a/locales/_keys.desktop.json
++++ b/locales/_keys.desktop.json
+@@ -2297,6 +2297,8 @@
+     "notifications.native.turnDoneBody",
+     "notifications.native.turnDoneTitle",
+     "notifications.native.turnErrorTitle",
++    "notifications.native.waitingTitle",
++    "notifications.native.waitingTitleNamed",
+     "notifications.region",
+     "notifications.seeWhatsNew",
+     "notifications.sharedProfileWarning",

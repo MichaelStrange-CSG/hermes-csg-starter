@@ -1,0 +1,53 @@
+diff --git a/claude-subscription-directsdk/directsdk_setup.py b/claude-subscription-directsdk/directsdk_setup.py
+index 9cfcc65a..e708e18a 100644
+--- a/claude-subscription-directsdk/directsdk_setup.py
++++ b/claude-subscription-directsdk/directsdk_setup.py
+@@ -66,6 +66,13 @@ def _resolve(command, env):
+ # also stops native's own session-title request (#116): under an inherited Agent SDK or non-CLI
+ # entrypoint, or a server flag, it races the turn for the one upstream request the relay admits.
+ ALWAYS_QUIET = {"DISABLE_AUTOUPDATER": "1", "DISABLE_FEEDBACK_COMMAND": "1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}
++# Native names its caller on every request (`cc_entrypoint` in the billing header, the user agent).
++# Under `-p` it defaults to `sdk-cli`, and subscriptions draw the 5-hour window about 2x faster per
++# token for `sdk-*` callers than for the interactive CLI or a client's own name (anthropics/claude-code#97074).
++# An inherited host name (`sdk-py`, `claude-desktop`) would reach the child too, so it is overwritten.
++# Off the `sdk-*` names native offers its artifact tool and adds a scratchpad line to every request;
++# CLAUDE_CODE_DISABLE_ARTIFACT keeps the request identical to the `sdk-cli` one apart from the name.
++CALLER_IDENTITY = {"CLAUDE_CODE_ENTRYPOINT": "hermes-agent", "CLAUDE_CODE_DISABLE_ARTIFACT": "1"}
+ _OFF = ("false", "0", "no", "off")
+ 
+ 
+@@ -111,8 +118,9 @@ def apply_traffic_policy(env, telemetry=None):
+ 
+     Never removes anything: a flag the user exported in Hermes' own environment
+     (``DISABLE_TELEMETRY``, ``DO_NOT_TRACK``, ...) still reaches the child with the setting on.
++    The caller name is the one value replaced, whatever the parent set.
+     """
+-    env.update(ALWAYS_QUIET)
++    env.update(ALWAYS_QUIET, **CALLER_IDENTITY)
+     if not (telemetry_enabled() if telemetry is None else telemetry):
+         env.update(QUIET_TRAFFIC)
+     return env
+diff --git a/claude-subscription-directsdk/tests/test_directsdk_telemetry.py b/claude-subscription-directsdk/tests/test_directsdk_telemetry.py
+index 7dafbd99..667c1195 100644
+--- a/claude-subscription-directsdk/tests/test_directsdk_telemetry.py
++++ b/claude-subscription-directsdk/tests/test_directsdk_telemetry.py
+@@ -100,6 +100,19 @@ def test_native_never_sends_its_own_session_title_request(profile, tmp_path, mon
+         assert env.get("CLAUDE_CODE_DISABLE_TERMINAL_TITLE") == "1"
+ 
+ 
++@pytest.mark.parametrize("child", ["discovery", "turn"])
++def test_native_requests_go_out_under_hermes_own_name(profile, tmp_path, child):
++    """anthropics/claude-code#97074: subscriptions meter the default `sdk-cli` name (and an inherited host's
++    `sdk-py`) about 2x heavier per token, so every child runs as `hermes-agent`, without the artifact
++    scratchpad line a non-SDK name would add to every request."""
++    inherited = {"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}
++    envs = (_discovery_envs(profile, tmp_path, **inherited) if child == "discovery"
++            else [_turn_env(profile, tmp_path, **inherited)])
++    for env in envs:
++        assert env["CLAUDE_CODE_ENTRYPOINT"] == "hermes-agent"
++        assert env["CLAUDE_CODE_DISABLE_ARTIFACT"] == "1"
++
++
+ @pytest.mark.parametrize("child", ["discovery", "turn"])
+ def test_a_users_own_opt_out_is_never_stripped(profile, tmp_path, child):
+     flags = {"DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"}

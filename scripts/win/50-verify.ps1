@@ -1,37 +1,85 @@
-# End-to-end checks on both profiles. Read-only except for two short test chats.
+# End-to-end checks: pins, patch tree, plugin, settings and environments on both profiles, the Desktop app's
+# patch markers, and one real chat per profile proving replies stream and Claude's thinking text is saved.
+# The macOS-only parts (nightly backup, Office/OCR tools) have nothing to check here. Read-only except for
+# the test chats. 3-8 minutes.
 . (Join-Path $PSScriptRoot 'lib.ps1')
 Start-Stage '50-verify'
-$pluginId = Get-Lock 'PLUGIN_ID'; $patched = Get-Lock 'DIRECTSDK_PATCHED_SHA256'
-$pin = Get-Lock 'HERMES_COMMIT'; $version = Get-Lock 'HERMES_VERSION'
+$pluginId = Get-Lock 'PLUGIN_ID'; $pin = Get-Lock 'HERMES_COMMIT'; $version = Get-Lock 'HERMES_VERSION'
+$effort = Get-Lock 'REASONING_EFFORT'; $wantFiles = [int](Get-Lock 'CORE_TREE_FILES')
 $script:Fails = 0
 function Check([string]$Name, [bool]$Pass) {
     if ($Pass) { Ok $Name } else { Warn "CHECK FAILED: $Name"; $script:Fails++ }
 }
 
-$hv = Invoke-Hermes @('--version')
+# --- Hermes code ------------------------------------------------------------------------------------------
+$hv = Invoke-Hermes @('-p','default','--version')
 Check "hermes --version is $version" ($hv -match [regex]::Escape($version))
-$marker = Join-Path $env:LOCALAPPDATA 'hermes\hermes-agent\.hermes-bootstrap-complete'
+$marker = Join-Path $HermesCheckout '.hermes-bootstrap-complete'
 $pinned = ''
 if (Test-Path $marker) { try { $pinned = (Get-Content $marker -Raw | ConvertFrom-Json).pinnedCommit } catch {} }
-Check 'Hermes is at the pinned commit' ($pinned -eq $pin)
-Check 'Hermes source has the streaming patch' ((Get-CoreState $HermesCheckout) -eq 'patched')
-Check 'Update checks are off' ((Invoke-Hermes @('config','get','updates.check')).Trim() -eq 'false')
-Check 'Profile list shows Work' ((Invoke-Hermes @('profile','list')) -match 'Work')
+Check "Hermes is at the pinned commit $($pin.Substring(0,12))" (($pinned -eq $pin) -and ((Invoke-Git @('-C', $HermesCheckout, 'rev-parse', 'HEAD')).Trim() -eq $pin))
+Check 'Hermes code has the DirectSDK streaming support' (Test-CoreStreaming $HermesCheckout)
+$tree = Read-ShaList (Join-Path $StarterRoot 'patches\core\STARTER-TREE.sha256')
+Check "Patched files match STARTER-TREE.sha256 ($wantFiles files)" (($tree.Count -eq $wantFiles) -and ((Get-ShaListMismatch $HermesCheckout $tree).Count -eq 0))
+Check 'No other changes in the Hermes code' ((Get-ChangedCount $HermesCheckout) -eq $wantFiles)
+Check 'Plugin script is the reviewed revision' ($null -ne (Get-PluginPatchHashes))
+Check 'Profile list shows Work' ((Invoke-Hermes @('-p','default','profile','list')) -match 'Work')
 
+# --- Desktop app ---------------------------------------------------------------------------------------------
+$exe = Get-DesktopExe
+if ($exe) {
+    $rules = Get-DesktopMarkerRules (Join-Path $StarterRoot 'assets\desktop-markers.sh') @((Get-Lock 'DESKTOP_MARKERS_ARGS') -split '\s+' | Where-Object { $_ })
+    $res = Test-DesktopMarkers (Get-DesktopDist $exe) $rules
+    Set-Content -Path (Join-Path $LogDir '50-desktop-markers.txt') -Value $res.Lines -Encoding UTF8
+    Check "Desktop app carries the kit's patches ($($rules.Count) marker checks)" (($rules.Count -gt 0) -and ($res.Assets -gt 0) -and ($res.Missing -eq 0))
+} else {
+    Warn 'Desktop app not built (stage 40 failed or was skipped); Hermes works from PowerShell. Marker check skipped.'
+}
+
+# --- Per profile -------------------------------------------------------------------------------------------------
+$tsv = Join-Path $StarterRoot 'config\starter-config.tsv'
+$rows = @(); if (Test-Path $tsv) { $rows = Read-KitTsv $tsv }
+Check "config\starter-config.tsv has rows ($($rows.Count))" ($rows.Count -gt 0)
 foreach ($p in @('', 'home')) {
-    $name = if ($p) { $p } else { 'Work' }
-    $pa = @(); if ($p) { $pa = @('-p', $p) }
+    $name = Get-ProfileName $p; $pa = Get-ProfileArgs $p
     $h = Get-HermesHome $p
-    Check "${name}: plugin files are the patched pinned version" ((Get-PluginState (Join-Path $h "plugins\$pluginId")) -eq 'patched')
-    Check "${name}: plugin enabled" (Test-PluginEnabled $p $pluginId)
-    Check "${name}: provider is the Claude subscription" ((Invoke-Hermes ($pa + @('config','get','model.provider'))).Trim() -eq $pluginId)
-    Info "${name}: model $((Invoke-Hermes ($pa + @('config','get','model.default'))).Trim())"
-    $effort = Get-Lock 'REASONING_EFFORT'
-    Check "${name}: reasoning effort is $effort" ((Invoke-Hermes ($pa + @('config','get','agent.reasoning_effort'))).Split("`n")[0].Trim() -eq $effort)
+    if (-not $h) { Check "${name}: profile folder found" $false; continue }
+    $facts = Get-PluginFacts $h
+    Check "${name}: plugin verified (pin, liveness, caller identity by sha256; enabled)" ((Test-PluginComplete $facts) -and (Test-PluginEnabled $p $pluginId))
+    Check "${name}: provider is the Claude subscription" ((Get-HermesConfig $p 'model.provider') -eq $pluginId)
+    $model = Get-HermesConfig $p 'model.default'
+    Check "${name}: model $model is from the kit list" (@((Get-Lock 'MODEL_PREFERENCE').Split(',') | ForEach-Object { $_.Trim() }) -contains $model)
+    Check "${name}: reasoning effort is $effort" ((Get-HermesConfig $p 'agent.reasoning_effort') -eq $effort)
+    $badRows = @()
+    foreach ($r in $rows) {
+        if ($r.Key -like 'model.*') { continue }
+        if (-not (Test-ConfigSame $r.Value (Get-HermesConfigJson $p $r.Key))) { $badRows += $r.Key }
+    }
+    Check "${name}: all settings from config\starter-config.tsv are set$(if ($badRows.Count) { ' (differ: ' + ($badRows -join ' ') + ')' })" ($badRows.Count -eq 0)
+
+    # Python environments (38-envs): the paths it recorded, else ask Hermes again (same arguments = the
+    # same environment, never a different one).
+    $id = Get-ProfileId $p
+    $docPy = (Get-Flag "DOCUMENTS_PY_$id") -replace '^~', $env:USERPROFILE
+    $dataPy = (Get-Flag "DATA_PY_$id") -replace '^~', $env:USERPROFILE
+    if (-not ($docPy -and (Test-Path -LiteralPath $docPy))) {
+        $null = Invoke-Hermes ($pa + @('pm', 'environment', 'documents') + @((Get-Lock 'DOCUMENTS_ENV_ARGS') -split '\s+' | Where-Object { $_ })) 1800
+        $docPy = Get-EnvPython $LastHermesOut
+    }
+    if (-not ($dataPy -and (Test-Path -LiteralPath $dataPy))) {
+        $ra = @(); foreach ($q in ((Get-Lock 'DATA_ENV_REQUIREMENTS') -split '\|' | Where-Object { $_.Trim() })) { $ra += @('--requirement', $q.Trim()) }
+        $null = Invoke-Hermes ($pa + @('pm', 'environment', 'data') + $ra) 1800
+        $dataPy = Get-EnvPython $LastHermesOut
+    }
+    $docOk = $false; $dataOk = $false
+    if ($docPy -and (Test-Path -LiteralPath $docPy)) { & $docPy -I -c 'import openpyxl, docx, pptx, reportlab, pypdf, pdfplumber, pypdfium2' 2>$null | Out-Null; $docOk = ($LASTEXITCODE -eq 0) }
+    if ($dataPy -and (Test-Path -LiteralPath $dataPy)) { & $dataPy -I -c 'import pandas, matplotlib, openpyxl' 2>$null | Out-Null; $dataOk = ($LASTEXITCODE -eq 0) }
+    Check "${name}: documents environment imports openpyxl, docx, pptx, reportlab, pypdf, pdfplumber, pypdfium2" $docOk
+    Check "${name}: data environment imports pandas, matplotlib, openpyxl" $dataOk
 
     # Claude decides per message whether to think at all, so classify from the saved session:
-    #   visible = thinking block with text (patch working); hidden = thinking block, empty text (patch NOT
-    #   working); none = Claude didn't think this time (inconclusive, ask again, up to 3 tries).
+    #   visible = thinking block with text; hidden = thinking block, empty text (thinking display broken);
+    #   none = Claude didn't think this time (inconclusive, ask again, up to 3 tries).
     $answered = $false; $think = 'none'; $rlen = 0
     $alog = Join-Path $h 'logs\agent.log'
     $alogStart = 0; if (Test-Path $alog) { $alogStart = @(Get-Content $alog).Count }
@@ -42,7 +90,7 @@ foreach ($p in @('', 'home')) {
         $m = [regex]::Match($out, '"session_id": *"([^"]+)"')
         if (-not $m.Success) { continue }
         $exp = Join-Path $LogDir '.verify-export.jsonl'
-        Invoke-HermesTimed ($pa + @('sessions','export',$exp,'--session-id',$m.Groups[1].Value,'--yes')) 120 | Out-Null
+        $null = Invoke-HermesTimed ($pa + @('sessions','export',$exp,'--session-id',$m.Groups[1].Value,'--yes')) 120
         if (Test-Path $exp) {
             foreach ($line in (Get-Content $exp -Encoding UTF8)) {
                 if (-not $line.Trim()) { continue }
@@ -69,20 +117,23 @@ foreach ($p in @('', 'home')) {
         Info "${name}: Claude answered without thinking (try $try of 3); asking again"
     }
     Check "${name}: Claude answered a test message correctly" $answered
-    # Streaming fix: the test chats must have used the streaming client, never the old non-streaming one.
+    # The test chats must have used the streaming client, never the non-streaming one.
     $created = @()
     if (Test-Path $alog) { $created = @(Get-Content $alog | Select-Object -Skip $alogStart | Where-Object { $_ -like "*$pluginId client created*" }) }
     $streamed = @($created | Where-Object { $_ -like '*(chat_completion_stream_request*' }).Count
     $unstreamed = @($created | Where-Object { $_ -like '*(chat_completion_request*' }).Count
-    Check "${name}: replies stream (streaming fix working)" (($streamed -gt 0) -and ($unstreamed -eq 0))
+    Check "${name}: replies stream (streaming client used, never the non-streaming one)" (($streamed -gt 0) -and ($unstreamed -eq 0))
     Info "${name}: thinking: $think ($rlen characters)"
     if ($think -eq 'none') {
-        Warn "${name}: Claude never used thinking in 3 test messages, so the thinking-display patch could not be confirmed here (the patch file itself checked out). Look for text in the thinking panel in the app."
+        Info "${name}: Claude chose not to think in 3 test messages, so this run could not show thinking text (the plugin files were checked by hash above). Look for text in the thinking panel in the app."
     } else {
-        Check "${name}: thinking text is visible (patch working)" ($think -eq 'visible')
+        Check "${name}: thinking text is visible" ($think -eq 'visible')
     }
 }
 
-Add-Content -Path (Join-Path $LogDir 'flags.txt') -Value "VERIFY_FAILS=$Fails" -Encoding ASCII
-if ($Fails -gt 0) { Fail "$Fails verification check(s) failed. See the WARN lines above and logs\50-verify-*.jsonl." }
+Info 'Not checked on Windows (macOS-only steps 02, 45, 48): admin step, Office/OCR tools and LibreOffice, nightly backup.'
+
+Set-Flag 'VERIFY_FAILS' "$Fails"
+if ($Fails -gt 0) { Fail "$Fails verification check(s) failed. See the WARN lines above and logs\50-*." }
+Ok 'Everything checked out'
 Complete-Stage

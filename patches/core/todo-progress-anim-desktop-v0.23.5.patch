@@ -1,0 +1,247 @@
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
+index 34e5822546..5f2dd6ba71 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
+@@ -1,7 +1,7 @@
+ // LOCAL PATCH (S46): weighted task progress bar, red Stopped/Failed, yellow Waiting on you.
+-import { cleanup, render, screen } from '@testing-library/react'
++import { act, cleanup, render, screen } from '@testing-library/react'
+ import { MemoryRouter } from 'react-router'
+-import { afterEach, describe, expect, it } from 'vitest'
++import { afterEach, describe, expect, it, vi } from 'vitest'
+ 
+ import { mergeTodoItems, parseTodoPatch, parseTodos, type TodoItem, todoPercent } from '@/lib/todos'
+ import {
+@@ -145,6 +145,50 @@ describe('status stack', () => {
+     expect(container.querySelector('[data-slot="todo-progress-bar"]')?.getAttribute('data-tone')).toBe('stopped')
+   })
+ 
++  it('S48: the running step scrolls, finished steps carry a full fill, pending an empty one', () => {
++    $todosBySession.set({ owner: job(2, 2) })
++    const { container } = render(stack())
++    const segs = [...container.querySelectorAll('[data-slot="todo-progress-bar"] > span')] as HTMLElement[]
++    const fill = (i: number) => segs[i].querySelector<HTMLElement>('[data-slot="todo-progress-fill"]')
++
++    expect(segs[2].className).toContain('todo-progress-stripes')
++    expect(segs[1].className).not.toContain('todo-progress-stripes')
++    expect(fill(1)?.style.width).toBe('100%')
++    expect(fill(2)?.style.width).toBe('0%')
++    expect(fill(5)?.style.width).toBe('0%')
++  })
++
++  it('S48: completing a step widens the same fill element, so the 1 s transition runs', () => {
++    $todosBySession.set({ owner: job(2, 2) })
++    const { container } = render(stack())
++
++    const fillOf = () =>
++      container.querySelectorAll('[data-slot="todo-progress-bar"] > span')[2].querySelector<HTMLElement>(
++        '[data-slot="todo-progress-fill"]'
++      )
++
++    const before = fillOf()
++
++    act(() => $todosBySession.set({ owner: job(3, 3) }))
++
++    expect(fillOf()).toBe(before)
++    expect(fillOf()?.style.width).toBe('100%')
++  })
++
++  it('S48: the % jumps straight to the new value with Reduce Motion on', () => {
++    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query }) as MediaQueryList)
++
++    try {
++      $todosBySession.set({ owner: job(1, 1) })
++      render(stack())
++      expect(screen.getByText('7%')).toBeTruthy()
++      act(() => $todosBySession.set({ owner: job(2, 2) }))
++      expect(screen.getByText('79%')).toBeTruthy()
++    } finally {
++      vi.unstubAllGlobals()
++    }
++  })
++
+   it('turns yellow with "Waiting on you" when the step waits on the user', () => {
+     const todos = job(2, 2)
+     todos[2].waiting = true
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
+index 74315123cc..3620b6f18e 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
+@@ -2,7 +2,10 @@
+ // Segment width = item weight (core tools/todo_tool.py, 1-100, default 1). Done segments are solid,
+ // the running one striped, pending grey. The bar and % turn red when the turn was stopped or failed
+ // with steps left, yellow while the in_progress step waits on the user, green at 100%.
+-import type { CSSProperties } from 'react'
++// LOCAL PATCH (S48): the running step's stripes scroll left to right, a finished step's
++// segment fills left to right over 1 s and the % counts up over the same second (CSS in
++// components/chat/status-stack.css; paused with the window hidden, off with Reduce Motion).
++import { useCallback, useEffect, useRef, useState } from 'react'
+ 
+ import { type TodoItem, todoPercent, todoTree, todoWeight } from '@/lib/todos'
+ import { cn } from '@/lib/utils'
+@@ -60,9 +63,58 @@ const HALT: Partial<Record<TodoTone, string>> = {
+   waiting: 'bg-yellow-400/25 ring-1 ring-inset ring-yellow-400'
+ }
+ 
+-const STRIPES: CSSProperties = {
+-  backgroundImage:
+-    'repeating-linear-gradient(45deg, color-mix(in srgb, currentColor 55%, transparent) 0 4px, color-mix(in srgb, currentColor 25%, transparent) 4px 8px)'
++/** Finish fill and % count-up duration (S48). */
++export const TODO_FILL_MS = 1000
++
++const reducedMotion = () =>
++  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
++    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
++    : false
++
++/** Shows `target`, counting up (or down) to it over TODO_FILL_MS when it changes after mount. */
++export function useCountUp(target: number): number {
++  const [shown, setShown] = useState(target)
++  // What is on screen (mid-count included), so a new target counts on from there. Written only by
++  // `show`, never mirrored from props.
++  const shownRef = useRef(target)
++
++  const show = useCallback((value: number) => {
++    shownRef.current = value
++    setShown(value)
++  }, [])
++
++  useEffect(() => {
++    const from = shownRef.current
++
++    if (from === target) {
++      return
++    }
++
++    if (reducedMotion() || typeof requestAnimationFrame !== 'function') {
++      show(target)
++
++      return
++    }
++
++    let frame = 0
++    const start = performance.now()
++
++    const tick = (now: number) => {
++      const k = Math.min(1, (now - start) / TODO_FILL_MS)
++      const eased = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2
++      show(Math.round(from + (target - from) * eased))
++
++      if (k < 1) {
++        frame = requestAnimationFrame(tick)
++      }
++    }
++
++    frame = requestAnimationFrame(tick)
++
++    return () => cancelAnimationFrame(frame)
++  }, [show, target])
++
++  return shown
+ }
+ 
+ export function TodoProgressTag({ tone }: { tone: TodoTone }) {
+@@ -82,12 +134,14 @@ export function TodoProgressTag({ tone }: { tone: TodoTone }) {
+ }
+ 
+ export function TodoProgressPercent({ todos, tone }: { todos: readonly TodoItem[]; tone: TodoTone }) {
++  const shown = useCountUp(todoPercent(todos))
++
+   return (
+     <span
+       className={cn('pr-1.5 text-xs font-semibold tabular-nums', TEXT[tone])}
+       data-slot="todo-progress-percent"
+     >
+-      {todoPercent(todos)}%
++      {shown}%
+     </span>
+   )
+ }
+@@ -106,20 +160,28 @@ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; t
+       {items.map(item => {
+         const halt = item.status === 'in_progress' ? HALT[tone] : undefined
+ 
++        // S48: one element per step whose inner fill grows 0 -> 100% when the step completes (a CSS
++        // width transition, so a list that opens already finished shows full bars without animating).
+         return (
+           <span
+             className={cn(
+-              'min-w-[3px] rounded-[2px]',
+-              item.status === 'completed'
+-                ? FILL[tone]
+-                : item.status === 'in_progress'
+-                  ? (halt ?? 'text-primary')
+-                  : 'bg-muted-foreground/25'
++              'relative min-w-[3px] overflow-hidden rounded-[2px]',
++              item.status === 'in_progress'
++                ? (halt ?? 'todo-progress-stripes text-primary')
++                : 'bg-muted-foreground/25'
+             )}
+             data-status={item.status}
+             key={item.id}
+-            style={{ flexBasis: 0, flexGrow: todoWeight(item), ...(item.status === 'in_progress' && !halt ? STRIPES : {}) }}
+-          />
++            style={{ flexBasis: 0, flexGrow: todoWeight(item) }}
++          >
++            {!halt && (
++              <span
++                className={cn('todo-progress-fill absolute inset-y-0 left-0 rounded-[2px]', FILL[tone])}
++                data-slot="todo-progress-fill"
++                style={{ width: item.status === 'completed' ? '100%' : '0%' }}
++              />
++            )}
++          </span>
+         )
+       })}
+     </div>
+diff --git a/apps/desktop/src/components/chat/status-stack.css b/apps/desktop/src/components/chat/status-stack.css
+index 0845a4feda..3419383833 100644
+--- a/apps/desktop/src/components/chat/status-stack.css
++++ b/apps/desktop/src/components/chat/status-stack.css
+@@ -105,3 +105,46 @@
+ [data-slot='composer-status-stack'] .status-subagent-detail {
+   padding-left: calc(0.5rem + var(--status-nest) * 2 + var(--status-action-width) + var(--status-icon-width) + var(--status-gap) * 2);
+ }
++
++/* LOCAL PATCH (S48): animated task progress bar (status-stack/todo-progress.tsx).
++   Running step: 45deg stripes scrolling left to right, one stripe every 0.8 s. Finished step: its
++   fill grows left to right over 1 s. Paused while the window is hidden; off with Reduce Motion. */
++[data-slot='todo-progress-bar'] .todo-progress-stripes {
++  background-image: repeating-linear-gradient(
++    45deg,
++    color-mix(in srgb, currentColor 55%, transparent) 0 4px,
++    color-mix(in srgb, currentColor 25%, transparent) 4px 8px
++  );
++  background-size: 11.31px 11.31px;
++  animation: todo-progress-march 0.8s linear infinite;
++}
++
++@keyframes todo-progress-march {
++  from {
++    background-position: 0 0;
++  }
++
++  to {
++    background-position: 11.31px 0;
++  }
++}
++
++[data-slot='todo-progress-bar'] .todo-progress-fill {
++  transition:
++    width 1s cubic-bezier(0.45, 0, 0.25, 1),
++    background-color 0.4s;
++}
++
++:root[data-renderer-animations-paused] [data-slot='todo-progress-bar'] .todo-progress-stripes {
++  animation-play-state: paused;
++}
++
++@media (prefers-reduced-motion: reduce) {
++  [data-slot='todo-progress-bar'] .todo-progress-stripes {
++    animation: none;
++  }
++
++  [data-slot='todo-progress-bar'] .todo-progress-fill {
++    transition: none;
++  }
++}

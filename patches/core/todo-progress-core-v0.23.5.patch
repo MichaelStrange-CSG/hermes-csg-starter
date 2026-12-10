@@ -1,0 +1,199 @@
+diff --git a/tests/tools/test_todo_weights.py b/tests/tools/test_todo_weights.py
+new file mode 100644
+index 0000000000..675745d6c1
+--- /dev/null
++++ b/tests/tools/test_todo_weights.py
+@@ -0,0 +1,84 @@
++"""LOCAL PATCH S46: weighted task progress (weight, waiting, summary.percent)."""
++import json
++
++from tools.todo_tool import TODO_SCHEMA, TodoStore, todo_percent, todo_tool
++
++
++def _write(store, todos, merge=False):
++    return json.loads(todo_tool(todos=todos, merge=merge, store=store))
++
++
++def test_weight_kept_and_clamped():
++    store = TodoStore()
++    out = _write(store, [
++        {"id": "1", "content": "a", "status": "completed", "weight": 2},
++        {"id": "2", "content": "b", "status": "in_progress", "weight": 400},
++        {"id": "3", "content": "c", "status": "pending", "weight": 0},
++        {"id": "4", "content": "d", "status": "pending", "weight": "x"},
++        {"id": "5", "content": "e", "status": "pending", "weight": True},
++    ])
++    w = {t["id"]: t.get("weight") for t in out["todos"]}
++    assert w == {"1": 2, "2": 100, "3": 1, "4": None, "5": None}
++
++
++def test_no_weight_matches_count_progress():
++    store = TodoStore()
++    out = _write(store, [{"id": str(i), "content": str(i), "status": "completed" if i < 2 else "pending"}
++                         for i in range(8)])
++    assert out["summary"]["percent"] == 25
++    assert "weight" not in out["todos"][0]
++
++
++def test_weighted_percent_and_reweight_moves_back():
++    store = TodoStore()
++    items = [{"id": "1", "content": "a", "status": "completed", "weight": 2},
++             {"id": "2", "content": "b", "status": "completed", "weight": 20},
++             {"id": "3", "content": "c", "status": "completed", "weight": 1}]
++    items += [{"id": str(i), "content": str(i), "status": "pending", "weight": 1} for i in range(4, 9)]
++    assert _write(store, items)["summary"]["percent"] == 82  # 23/28
++    out = _write(store, [{"id": "4", "weight": 6}], merge=True)
++    assert out["summary"]["percent"] == 70  # 23/33
++    assert out["todos"][3]["weight"] == 6 and out["todos"][3]["content"] == "4"
++
++
++def test_cancelled_left_out_of_percent():
++    assert todo_percent([{"status": "completed", "weight": 3}, {"status": "cancelled", "weight": 9},
++                         {"status": "pending"}]) == 75
++    assert todo_percent([]) == 0
++
++
++def test_waiting_only_on_in_progress_and_cleared():
++    store = TodoStore()
++    out = _write(store, [{"id": "1", "content": "a", "status": "in_progress", "waiting": True},
++                         {"id": "2", "content": "b", "status": "pending", "waiting": True}])
++    assert out["todos"][0].get("waiting") is True
++    assert "waiting" not in out["todos"][1]
++    out = _write(store, [{"id": "1", "status": "completed"}], merge=True)
++    assert "waiting" not in out["todos"][0]
++    out = _write(store, [{"id": "2", "status": "in_progress", "waiting": True}], merge=True)
++    assert out["todos"][1]["waiting"] is True
++    out = _write(store, [{"id": "2", "waiting": False}], merge=True)
++    assert "waiting" not in out["todos"][1]
++    out = _write(store, [{"id": "2", "waiting": "yes"}], merge=True)  # only a real true counts
++    assert "waiting" not in out["todos"][1]
++
++
++def test_merge_without_fields_keeps_them():
++    store = TodoStore()
++    _write(store, [{"id": "1", "content": "a", "status": "in_progress", "weight": 5, "waiting": True}])
++    out = _write(store, [{"id": "1", "content": "a2"}], merge=True)
++    assert out["todos"][0] == {"id": "1", "content": "a2", "status": "in_progress", "weight": 5, "waiting": True}
++
++
++def test_restore_round_trip_keeps_fields():
++    store = TodoStore()
++    out = _write(store, [{"id": "1", "content": "a", "status": "in_progress", "weight": 7, "waiting": True}])
++    other = TodoStore()
++    other.restore(out["todos"], revision=out["revision"])
++    assert other.read() == out["todos"]
++
++
++def test_schema_documents_fields():
++    props = TODO_SCHEMA["parameters"]["properties"]["todos"]["items"]["properties"]
++    assert props["weight"]["type"] == "integer" and props["waiting"]["type"] == "boolean"
++    assert "weight (1-100)" in TODO_SCHEMA["description"]
+diff --git a/tools/todo_tool.py b/tools/todo_tool.py
+index 0552125190..2c71abb0d1 100644
+--- a/tools/todo_tool.py
++++ b/tools/todo_tool.py
+@@ -21,6 +21,46 @@ _TRUNCATION_MARKER = "… [truncated]"
+ TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
+ _STATUS_MARKERS = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]", "cancelled": "[~]"}
+ _ACTIVE_STATUSES = {"pending", "in_progress"}
++# LOCAL PATCH (S46, weighted task progress): optional per-item ``weight`` (relative effort,
++# 1-100, missing = 1) and ``waiting`` (the in_progress step is paused on the user). Clients that don't
++# know the fields ignore them; summary.percent is completed weight / non-cancelled weight.
++MIN_TODO_WEIGHT, MAX_TODO_WEIGHT = 1, 100
++
++
++def _todo_weight(value: Any) -> Optional[int]:
++    """Clamp a model-supplied weight to 1-100; None when missing or not a number."""
++    if value is None or isinstance(value, bool):
++        return None
++    try:
++        weight = int(round(float(value)))
++    except (TypeError, ValueError):
++        return None
++    return max(MIN_TODO_WEIGHT, min(MAX_TODO_WEIGHT, weight))
++
++
++def _apply_progress_fields(item: dict, source: dict) -> None:
++    """Copy weight/waiting from ``source`` onto ``item`` (present keys only); waiting only on in_progress."""
++    if "weight" in source:
++        weight = _todo_weight(source.get("weight"))
++        if weight is None:
++            item.pop("weight", None)
++        else:
++            item["weight"] = weight
++    if "waiting" in source:
++        if source.get("waiting") is True:
++            item["waiting"] = True
++        else:
++            item.pop("waiting", None)
++    if item.get("status") != "in_progress":
++        item.pop("waiting", None)
++
++
++def todo_percent(items: list) -> int:
++    """Weighted progress 0-100: completed weight / weight of all non-cancelled items."""
++    counted = [i for i in items if i.get("status") != "cancelled"]
++    total = sum(i.get("weight") or 1 for i in counted)
++    done = sum(i.get("weight") or 1 for i in counted if i.get("status") == "completed")
++    return int(round(100 * done / total)) if total else 0
+ 
+ 
+ class TodoStore:
+@@ -81,6 +121,7 @@ class TodoStore:
+                     cur["parent"] = parent
+                 else:
+                     cur.pop("parent", None)
++            _apply_progress_fields(cur, t)  # LOCAL PATCH S46
+         # Rebuild preserving original order for existing items (first occurrence wins).
+         rebuilt = {item["id"]: existing.get(item["id"], item) for item in self._items}
+         self._items = self._normalize_order(list(rebuilt.values()))
+@@ -162,6 +203,7 @@ class TodoStore:
+         parent = str(item.get("parent") or "").strip()
+         if parent and parent != item_id:
+             result["parent"] = parent
++        _apply_progress_fields(result, item)  # LOCAL PATCH S46
+         return result
+ 
+     @staticmethod
+@@ -224,6 +266,7 @@ def todo_tool(todos: Optional[list[dict[str, Any]]] = None, merge: bool = False,
+     summary = {"total": len(items)}
+     for status in ("pending", "in_progress", "completed", "cancelled"):
+         summary[status] = sum(1 for i in items if i["status"] == status)
++    summary["percent"] = todo_percent(items)  # LOCAL PATCH S46
+     return json.dumps({"todos": items, "revision": store.snapshot()["revision"],
+                        "summary": summary}, ensure_ascii=False)
+ 
+@@ -248,7 +291,15 @@ TODO_SCHEMA = {
+         "Break large phases into subtasks via parent. "
+         "Mark an item completed only after the work is verified done, never "
+         "based on intent. If something fails, cancel it and add a revised "
+-        "item. Always returns the full current list."
++        "item. Always returns the full current list.\n"
++        # LOCAL PATCH S46: weighted progress bar + waiting state.
++        "Give each item a weight (1-100) for its relative effort, so the "
++        "progress bar is honest: a quick check or edit 1, a normal step 2-5, "
++        "the big step of the job (a long build, an investigation) 10-30. Re-weight with merge when a step turns out "
++        "bigger or smaller (the bar may move back; that is expected). Before "
++        "you stop to wait for the user (a question, an approval, their OK to "
++        "go on), set waiting: true on the in_progress item; set it false or "
++        "move on when work resumes."
+     ),
+     "parameters": {
+         "type": "object",
+@@ -273,6 +324,16 @@ TODO_SCHEMA = {
+                         "parent": {
+                             "type": "string",
+                             "description": "Optional id of another item, making this a nested subtask. Omit for top-level."
++                        },
++                        "weight": {
++                            "type": "integer",
++                            "minimum": 1,
++                            "maximum": 100,
++                            "description": "Relative effort of this item for the progress bar (default 1)."
++                        },
++                        "waiting": {
++                            "type": "boolean",
++                            "description": "true while the in_progress item is paused waiting on the user."
+                         }
+                     },
+                     "required": ["id", "content", "status"]

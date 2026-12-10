@@ -1,0 +1,122 @@
+diff --git a/apps/desktop/electron/notification-ipc.test.ts b/apps/desktop/electron/notification-ipc.test.ts
+index c21bee6351..c505057404 100644
+--- a/apps/desktop/electron/notification-ipc.test.ts
++++ b/apps/desktop/electron/notification-ipc.test.ts
+@@ -9,13 +9,19 @@ const host = vi.hoisted(() => ({
+   handle: vi.fn(),
+   fromWebContents: vi.fn(),
+   shown: [] as EventEmitter[],
+-  supported: true
++  supported: true,
++  options: [] as Record<string, unknown>[] // LOCAL PATCH S71: constructor options, to check the sound
+ }))
+ 
+ vi.mock('electron', () => ({
+   BrowserWindow: { fromWebContents: host.fromWebContents },
+   ipcMain: { handle: host.handle },
+   Notification: class extends EventEmitter {
++    constructor(options: Record<string, unknown>) {
++      super()
++      host.options.push(options)
++    }
++
+     static isSupported() {
+       return host.supported
+     }
+@@ -42,6 +48,7 @@ beforeEach(() => {
+   host.fromWebContents.mockReset()
+   host.shown.length = 0
+   host.supported = true
++  host.options.length = 0
+ })
+ 
+ it('returns native clicks and approval actions to the emitting window, not the primary', async () => {
+@@ -198,3 +205,19 @@ it('reads the cutoff from the settings file; missing or bad = no gate', async ()
+   writeFileSync(file, '{"remote_idle_cutoff_s": -5}')
+   expect(remoteIdleCutoffSeconds(file)).toBe(0)
+ })
++
++it('S71: passes a named sound on macOS unless silent', async () => {
++  host.fromWebContents.mockReturnValue(windowStub())
++  registerNativeNotifications({ getMainWindow: () => null, focusWindow: vi.fn(), platform: 'darwin' })
++
++  const notify = host.handle.mock.calls[0][1] as (
++    event: IpcMainInvokeEvent,
++    payload: HermesNotification
++  ) => Promise<boolean>
++
++  const event = { sender: {} } as unknown as IpcMainInvokeEvent
++  await notify(event, { kind: 'approval', sessionId: 'a', sound: 'Glass', title: 'A' })
++  await notify(event, { kind: 'input', sessionId: 'b', silent: true, sound: 'Glass', title: 'B' })
++  await notify(event, { kind: 'turnDone', sessionId: 'c', title: 'C' })
++  expect(host.options.map(o => o.sound)).toEqual(['Glass', undefined, undefined])
++})
+diff --git a/apps/desktop/electron/notification-ipc.ts b/apps/desktop/electron/notification-ipc.ts
+index 03fbebba7a..4fa60daa77 100644
+--- a/apps/desktop/electron/notification-ipc.ts
++++ b/apps/desktop/electron/notification-ipc.ts
+@@ -92,6 +92,10 @@ export function registerNativeNotifications({
+       title: payload?.title || 'Hermes',
+       body: payload?.body || '',
+       silent: Boolean(payload?.silent),
++      // LOCAL PATCH S71: a named macOS sound for needs-you notices.
++      ...(platform === 'darwin' && !payload?.silent && typeof payload?.sound === 'string' && payload.sound.trim()
++        ? { sound: payload.sound.trim() }
++        : {}),
+       ...(icon ? { icon } : {}),
+       actions: actions.map(action => ({ type: 'button' as const, text: String(action?.text || '') }))
+     }
+diff --git a/apps/desktop/electron/notification-types.ts b/apps/desktop/electron/notification-types.ts
+index 9132fe12e8..f97acd5f36 100644
+--- a/apps/desktop/electron/notification-types.ts
++++ b/apps/desktop/electron/notification-types.ts
+@@ -17,4 +17,6 @@ export interface HermesNotification {
+   actions?: { id: string; text: string; activate?: string }[]
+   /** LOCAL PATCH S70: the chat runs on another Mac's backend (renderer's connection is remote). */
+   remote?: boolean
++  /** LOCAL PATCH S71: macOS sound name (e.g. "Glass"); ignored when silent or off macOS. */
++  sound?: string
+ }
+diff --git a/apps/desktop/src/store/native-notifications.test.ts b/apps/desktop/src/store/native-notifications.test.ts
+index 5068c19d9f..7593333677 100644
+--- a/apps/desktop/src/store/native-notifications.test.ts
++++ b/apps/desktop/src/store/native-notifications.test.ts
+@@ -446,3 +446,16 @@ describe('S70: needs-you notices per turn', () => {
+     expect(payload.remote).toBe(false)
+   })
+ })
++
++describe('S71: Glass on needs-you notices', () => {
++  it('asks for Glass on prompts and waiting notices, the default sound on others', () => {
++    const a = freshSession()
++    dispatchNativeNotification({ kind: 'approval', sessionId: a, title: 'approve' })
++    const b = freshSession()
++    setActiveSessionId(b)
++    dispatchNativeNotification({ kind: 'turnDone', sessionId: b, title: 'done' })
++    const [approval, done] = notify.mock.calls.map(call => call[0] as { sound?: string })
++    expect(approval.sound).toBe('Glass')
++    expect(done.sound).toBeUndefined()
++  })
++})
+diff --git a/apps/desktop/src/store/native-notifications.ts b/apps/desktop/src/store/native-notifications.ts
+index dbd650810d..c988b80470 100644
+--- a/apps/desktop/src/store/native-notifications.ts
++++ b/apps/desktop/src/store/native-notifications.ts
+@@ -48,6 +48,8 @@ const ATTENTION_KINDS = new Set<NativeNotificationKind>(['approval', 'input'])
+ /** LOCAL PATCH S70: when each session last raised a needs-you notice, and when its current turn began,
+  *  so a reply ending "Waiting on you" after a prompt card already notified in the same turn stays quiet. */
+ const lastAttentionAt = new Map<string, number>()
++/** LOCAL PATCH S71: macOS system sound name for needs-you notices. */
++export const NEEDS_YOU_SOUND = 'Glass'
+ const turnStartedAt = new Map<string, number>()
+ 
+ export function noteTurnStartForNotify(sessionId: string, now = Date.now()) {
+@@ -340,6 +342,8 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
+     sessionId: input.sessionId ?? undefined,
+     // The app-sounds mute also silences OS notification sounds.
+     silent: $hapticsMuted.get() || input.silent,
++    // LOCAL PATCH (S71): needs-you notices play Glass (a distinct alert sound); others keep the default.
++    sound: ATTENTION_KINDS.has(input.kind) ? NEEDS_YOU_SOUND : undefined,
+     tag: input.tag,
+     title
+   })

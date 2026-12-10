@@ -1,0 +1,15 @@
+# config/starter-config.tsv: Hermes settings for BOTH profiles (Work and home), read by scripts/mac/35-config.sh
+# (and the Windows 35-config). For each row: `hermes -p <profile> config set <key> <value>`, then
+# `hermes -p <profile> config get <key> --json` must read it back. model.* is set by stages 20/25/30, not here.
+# Columns (tab-separated): key, value (exactly as `hermes config set` takes it; JSON for lists; an EMPTY cell
+# means pass an empty argument ""), note. Lines starting with # are comments. Keys checked against Hermes v0.23.5.
+key	value	note
+updates.check	false	No passive update checks or banners; the kit is pinned and changes only by a new kit release. Default true.
+memory.memory_char_limit	8800	Room for MEMORY.md (Hermes' own notes about the work). Default 2200.
+memory.user_char_limit	11000	Room for USER.md (what Hermes knows about the person). Default 1375.
+memory.provider		Built-in memory only: nothing is sent to an outside memory service. Same as the default; set explicitly. String key: an empty argument, never the two characters ''.
+tools.tool_search.defer	["image_generate","process_manage","cronjob_manage","browser_vault","text_to_speech","manage_connections","drive_preview","gui_tour","desktop_preview","annotate_preview","manage_catalog","show_tip","desktop_project","close_terminal","set_theme","read_terminal","read_window_below","focus_pane"]	Rarely used tools load on demand. The v0.23.5 default list minus todo_list and session_search (kept loaded: task lists and recall of past chats) and computer_use. An explicit list replaces the default wholesale.
+browser.inactivity_timeout	900	The browser stays open 15 minutes between steps, so long browser tasks keep their sign-ins. Default 120.
+browser.chromium_args	["--disable-frame-rate-limit"]	Pages keep rendering while the screen is locked. Pairs with patches/core/browser-render-fix-v0.23.5.patch. Default [].
+display.timestamps	true	Start/end time stamps on each message, alongside the chat date dividers. Default false.
+agent.reasoning_effort	high	Claude thinks carefully by default (raise it per chat only for hard problems). Not a seeded key, so `config set` needs --force; 25-model and 30-profiles also set it.

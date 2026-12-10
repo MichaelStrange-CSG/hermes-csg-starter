@@ -1,0 +1,30 @@
+diff --git a/tests/tools/test_todo_weights.py b/tests/tools/test_todo_weights.py
+index fe0e5c2112..d4839c9ed6 100644
+--- a/tests/tools/test_todo_weights.py
++++ b/tests/tools/test_todo_weights.py
+@@ -110,3 +110,10 @@ def test_waiting_guidance_excludes_background_work():
+     assert "Before you stop to wait for the user" not in desc
+     props = TODO_SCHEMA["parameters"]["properties"]["todos"]["items"]["properties"]
+     assert "not while background work runs" in props["waiting"]["description"]
++
++
++def test_guidance_closes_finished_steps_before_turn_end():
++    """LOCAL PATCH S68: finished steps are closed before the turn ends (else the bar shows Paused)."""
++    desc = TODO_SCHEMA["description"]
++    assert "Before you end a turn, mark every finished step completed" in desc
++    assert "shows as Paused" in desc
+diff --git a/tools/todo_tool.py b/tools/todo_tool.py
+index b4a9acdfc1..30237d3e6c 100644
+--- a/tools/todo_tool.py
++++ b/tools/todo_tool.py
+@@ -313,6 +313,10 @@ TODO_SCHEMA = {
+         "background work can finish (a delegated subagent, a background "
+         "process, a scheduled job) is not waiting on the user: leave waiting "
+         "off so the step shows as still running. "
++        # LOCAL PATCH S68: close finished steps before the turn ends.
++        "Before you end a turn, mark every finished step completed (including "
++        "a final answer or report step): a step left pending or in_progress "
++        "at turn end shows as Paused, or Waiting on you if flagged. "
+         # LOCAL PATCH S53: per-step error.
+         "When one step hits an error but the job goes on (you retry, work around it or move "
+         "past it), set error: true on that step and keep it in the list instead of cancelling "

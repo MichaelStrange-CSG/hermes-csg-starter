@@ -5,8 +5,11 @@ Start-Stage '10-hermes'
 $pin = Get-Lock 'HERMES_COMMIT'
 $wantSha = Get-Lock 'HERMES_INSTALL_PS1_SHA256'
 $version = Get-Lock 'HERMES_VERSION'
-$checkout = Join-Path $env:LOCALAPPDATA 'hermes\hermes-agent'
+$checkout = $HermesCheckout
 $marker = Join-Path $checkout '.hermes-bootstrap-complete'
+if ($wantSha -notmatch '^[0-9a-f]{64}$') { Fail 'VERSIONS.lock has no valid HERMES_INSTALL_PS1_SHA256. The kit copy is incomplete; do not continue.' }
+# An install channel from the environment would make the installer re-point updates; this install is pinned.
+Remove-Item Env:\HERMES_INSTALL_CHANNEL -ErrorAction SilentlyContinue
 
 $pinned = ''
 if (Test-Path $marker) { try { $pinned = (Get-Content $marker -Raw | ConvertFrom-Json).pinnedCommit } catch {} }
@@ -51,11 +54,14 @@ if ($hv -notmatch [regex]::Escape($version)) { Fail "hermes --version reports '$
 $pinned = ''
 if (Test-Path $marker) { try { $pinned = (Get-Content $marker -Raw | ConvertFrom-Json).pinnedCommit } catch {} }
 if ($pinned -ne $pin) { Fail "Hermes install marker shows commit '$pinned', expected $pin." }
+$head = (Invoke-Git @('-C', $checkout, 'rev-parse', 'HEAD')).Trim()
+if ($head -ne $pin) { Fail "Hermes checkout is at '$head', expected $pin." }
 Ok $hv
 
 # Pinned install: no update prompts or banners.
-Invoke-Hermes @('config','set','updates.check','false') | Out-Null
+$null = Invoke-Hermes @('-p','default','config','set','updates.check','false')
 if ($LastHermesExit -ne 0) { Fail 'Could not set updates.check' }
+if ((Get-HermesConfig '' 'updates.check').ToLower() -ne 'false') { Fail 'updates.check did not save as false' }
 Ok 'Update checks turned off (pinned install)'
 
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

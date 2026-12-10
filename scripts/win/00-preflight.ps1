@@ -37,7 +37,7 @@ else { Ok "64-bit Windows ($arch)" }
 
 if ($ramGb -ge 8) { Ok "RAM $ramGb GB" } else { Warn "RAM $ramGb GB. Hermes runs, but the desktop build and browser tools are slow under 8 GB." }
 $minFree = [int](Get-Lock 'MIN_FREE_GB')
-if ($freeGb -lt $minFree) { Fail "Only $freeGb GB free on drive $($drive.Name):. Need $minFree GB. Free up space and run this again." }
+if ($freeGb -lt $minFree) { Fail "Only $freeGb GB free on drive $($drive.Name):. Need $minFree GB (Hermes, the desktop app build and the Python environments). Free up space and run this again." }
 Ok "Free disk $freeGb GB"
 
 # --- Claude Code CLI (reported here; 05-claude-cli fixes it) -------------------------------------
@@ -81,8 +81,8 @@ if ($appx) { Warn "The Store/MSIX Hermes app is installed ($($appx.Name)). It is
 
 # --- Network ------------------------------------------------------------------------------------
 $netFail = $false
-$urls = @('https://github.com','https://raw.githubusercontent.com','https://codeload.github.com',
-          'https://objects.githubusercontent.com','https://hermes-assets.nousresearch.com',
+$urls = @('https://github.com','https://raw.githubusercontent.com','https://codeload.github.com','https://api.github.com',
+          'https://objects.githubusercontent.com','https://release-assets.githubusercontent.com','https://hermes-assets.nousresearch.com',
           'https://nodejs.org','https://registry.npmjs.org','https://pypi.org','https://files.pythonhosted.org',
           'https://claude.ai','https://api.anthropic.com')
 foreach ($u in $urls) {
@@ -99,5 +99,8 @@ foreach ($u in $urls) {
 }
 if (-not $netFail) { Ok 'All download sites reachable' } else { Warn 'Some download sites failed. The install will probably fail at that step.' }
 
-Set-Content -Path (Join-Path $LogDir 'flags.txt') -Value "INTEL_MAC=0`nPLATFORM=windows-$build-$arch" -Encoding ASCII
+Set-Flag 'INTEL_MAC' '0'
+Set-Flag 'PLATFORM' "windows-$build-$arch"
+# The macOS kit's admin step (02) is not needed here: nothing in the Windows install needs admin rights.
+Set-Flag 'NEED_ADMIN' '0'
 Complete-Stage

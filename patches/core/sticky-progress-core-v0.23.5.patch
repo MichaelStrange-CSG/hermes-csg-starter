@@ -1,0 +1,70 @@
+diff --git a/tests/tools/test_todo_weights.py b/tests/tools/test_todo_weights.py
+index 675745d6c1..ed47c6de1f 100644
+--- a/tests/tools/test_todo_weights.py
++++ b/tests/tools/test_todo_weights.py
+@@ -82,3 +82,21 @@ def test_schema_documents_fields():
+     props = TODO_SCHEMA["parameters"]["properties"]["todos"]["items"]["properties"]
+     assert props["weight"]["type"] == "integer" and props["waiting"]["type"] == "boolean"
+     assert "weight (1-100)" in TODO_SCHEMA["description"]
++
++
++def test_error_flag_set_cleared_and_dropped_on_cancel():
++    """LOCAL PATCH S53: per-step error."""
++    store = TodoStore()
++    out = _write(store, [{"id": "1", "content": "a", "status": "completed", "error": True},
++                         {"id": "2", "content": "b", "status": "cancelled", "error": True},
++                         {"id": "3", "content": "c", "status": "in_progress"}])
++    assert out["todos"][0].get("error") is True
++    assert "error" not in out["todos"][1]
++    out = _write(store, [{"id": "3", "error": True}], merge=True)
++    assert out["todos"][2]["error"] is True
++    out = _write(store, [{"id": "3", "error": False}], merge=True)
++    assert "error" not in out["todos"][2]
++    out = _write(store, [{"id": "1", "status": "cancelled"}], merge=True)
++    assert "error" not in out["todos"][0]
++    props = TODO_SCHEMA["parameters"]["properties"]["todos"]["items"]["properties"]
++    assert props["error"]["type"] == "boolean"
+diff --git a/tools/todo_tool.py b/tools/todo_tool.py
+index 2c71abb0d1..d5bed45167 100644
+--- a/tools/todo_tool.py
++++ b/tools/todo_tool.py
+@@ -53,6 +53,15 @@ def _apply_progress_fields(item: dict, source: dict) -> None:
+             item.pop("waiting", None)
+     if item.get("status") != "in_progress":
+         item.pop("waiting", None)
++    # LOCAL PATCH (S53): ``error`` marks one step that hit an error while the job goes on
++    # (worked around, retried, or moved past); its bar segment shows red. Any status but cancelled.
++    if "error" in source:
++        if source.get("error") is True:
++            item["error"] = True
++        else:
++            item.pop("error", None)
++    if item.get("status") == "cancelled":
++        item.pop("error", None)
+ 
+ 
+ def todo_percent(items: list) -> int:
+@@ -299,7 +308,11 @@ TODO_SCHEMA = {
+         "bigger or smaller (the bar may move back; that is expected). Before "
+         "you stop to wait for the user (a question, an approval, their OK to "
+         "go on), set waiting: true on the in_progress item; set it false or "
+-        "move on when work resumes."
++        "move on when work resumes. "
++        # LOCAL PATCH S53: per-step error.
++        "When one step hits an error but the job goes on (you retry, work around it or move "
++        "past it), set error: true on that step and keep it in the list instead of cancelling "
++        "it, so its segment shows red; set error: false if a retry fixes it."
+     ),
+     "parameters": {
+         "type": "object",
+@@ -334,6 +347,10 @@ TODO_SCHEMA = {
+                         "waiting": {
+                             "type": "boolean",
+                             "description": "true while the in_progress item is paused waiting on the user."
++                        },
++                        "error": {
++                            "type": "boolean",
++                            "description": "true when this step hit an error but the job goes on (red segment)."
+                         }
+                     },
+                     "required": ["id", "content", "status"]

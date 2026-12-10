@@ -1,45 +1,71 @@
 # hermes-csg-starter pinned versions. The install scripts read this file.
-# Format: KEY=VALUE, one per line, no quotes, no spaces around "=".
-# Change only by cutting a new tagged release (see MAINTAINERS.md), never by hand on a coworker's machine.
+# Format: KEY=VALUE, one per line, no quotes, no spaces around "=". Lines starting with # are comments.
+# Change only by cutting a new tagged release (see MAINTAINERS.md), never by hand on someone's computer.
 
-STARTER_VERSION=1.1.2
+STARTER_VERSION=1.2.0
 
-# Hermes Agent: exact commit, installed with the official installer at that same commit.
-HERMES_VERSION=v0.21.7
-HERMES_COMMIT=71d34bad1045610252eda02ee79549436896e784
-HERMES_INSTALL_SH_SHA256=034845e34289813ff5fb7fd3e071ec69f6b14aee8ba297a477b31dda6374cb86
-HERMES_INSTALL_PS1_SHA256=61824d6b47be29ab793d0e72872cf56cd7a3e99cbe40abeb177a6c9eef52f485
+# --- Hermes Agent: exact commit, installed with the official installer at that same commit -------------
+HERMES_VERSION=v0.23.5
+HERMES_COMMIT=a428f5344f777ccafe389c79d5b09384abef1437
+# sha256 of scripts/install.sh and scripts/install.ps1 at HERMES_COMMIT (`git show <commit>:<file> | shasum -a 256`).
+HERMES_INSTALL_SH_SHA256=c73dad4dcf7c9ecadb98578e28cc763d23d7be3fa1b513545319038795493214
+# TODO(windows builder): confirm from the downloaded file. `git show` at the commit gives
+# 9bd2c1402427414a2ac9a3c3f33c66d78073ba81bb2d15634c13a52e9615d2d7.
+HERMES_INSTALL_PS1_SHA256=9bd2c1402427414a2ac9a3c3f33c66d78073ba81bb2d15634c13a52e9615d2d7
 
-# Claude Subscription DirectSDK plugin (Nous Research official plugins repo), pinned commit.
+# --- Core + Desktop patch stack (patches/core/ORDER.txt, applied in order by stage 15) ------------------
+# The maintainer's general-purpose v0.23.5 patches (progress/to-do display, task bar states, date dividers,
+# notices, browser render fix, Codex watchdog, Windows attachments). Not included: the 24-hour clock and the
+# two multi-Mac sidebar patches. patches/core/STARTER-TREE.sha256 = sha256 of every file the stack changes or
+# adds, proved on a clean v0.23.5 tree (MAINTAINERS.md "Re-proving the patch stack").
+CORE_PATCH_COUNT=17
+CORE_TREE_FILES=42
+# Desktop marker check (stages 40 and 50): every starter marker present, 24-hour clock and sidebar patches absent.
+DESKTOP_MARKERS_ARGS=--starter
+DESKTOP_MARKERS_SHA256=8f64f92bd86b43747b15765d6e39cbba208f9e89a934c63a45d5164179b97b95
+
+# --- Claude Subscription DirectSDK plugin (Nous Research official plugins repo) ---------------------------
+# Pinned commit + liveness patch + caller-identity patch, installed and verified per profile by
+# patches/plugin/apply-v0235-directsdk.sh (it checks its own patch files and these result hashes).
 PLUGIN_SOURCE=NousResearch/hermes-official-plugins#claude-subscription-directsdk
-PLUGIN_SHA=9b074e160dbd84427ef59d092e62d9e3e5d44cf7
+PLUGIN_SHA=20048e6e2c1c48d6023e73ae6951595f58352b20
 PLUGIN_ID=claude-subscription-directsdk-experimental
 PLUGIN_VERSION=0.3.3
+PLUGIN_SCRIPT_SHA256=068518c89b3c1375edb4e2439a5f925165e0381d44974e637b96190a57a276bb
+PLUGIN_DIRECTSDK_SHA256=e18a0669ec316d44ebb18bd87cee2b466a4f31d9808afbc5433478805cbb0a26
+PLUGIN_INIT_SHA256=73440c9cecefff50752118da1ff2eb57921db7a841537373c43ebace19f38920
+PLUGIN_SETUP_SHA256=0c4e701f30506797c323a436783f102064682a0b30c5b661173a9caa7ef2c809
 
-# Streaming fix (same as the maintainer's machines): Claude replies stream, so long thinking or a large tool call
-# no longer hits Hermes' 240-second no-output kill. Stage 20 applies both files in patches/:
-#   directsdk-streaming-plugin.patch  plugin: streaming opt-in, summarized thinking text, progress chunks
-#   directsdk-streaming-core.patch    Hermes: a process provider may opt in to streaming (upstream PR #124566)
-# sha256 of each touched file before and after, CRLF normalized to LF (so Windows checkouts match).
-DIRECTSDK_PRISTINE_SHA256=a85c6ab12d7b3e5f17869b6d730d6b2e3affb0adc7e0052e478f25d25289b8a7
-DIRECTSDK_PATCHED_SHA256=df8cb07c66d73340b8af5b8bbe49955f38b2eb8819d65261b663db947e0e5a2b
-PLUGIN_INIT_PRISTINE_SHA256=b44ee1c78304f4e72aa752da9e0f6785858a9f4ce6ff67a39372f15127a4d6be
-PLUGIN_INIT_PATCHED_SHA256=73440c9cecefff50752118da1ff2eb57921db7a841537373c43ebace19f38920
-CORE_TURN_PRISTINE_SHA256=2897575995d8dcbe94bba666ef66043a64c52a6c99e72c45e7da64a5fbdf576b
-CORE_TURN_PATCHED_SHA256=809f38471e58b20d68911c73b39945c3b2b4f1e9de1c8be7d451ac3f91774be1
-CORE_BASE_PRISTINE_SHA256=5824709fb57b9401a72650f7fcd9763d4124ee1c531bb444b7e504fd4501d19e
-CORE_BASE_PATCHED_SHA256=b948b1369e80690fe36bbedef5c5d4871c748bc34a0e31a64fc012fb5c99f0b1
-
-# Claude Code CLI (`claude`). Minimum for every 5.5 model alias; tested version.
+# --- Claude Code CLI (`claude`): minimum for every 5.5 model alias; tested version ------------------------
 CLAUDE_CODE_MIN=2.1.293
-CLAUDE_CODE_TESTED=2.1.300
+CLAUDE_CODE_TESTED=2.1.337
 
-# Models tried in order until one answers on the user's plan. Opus first on every plan, Pro included.
+# --- Models tried in order until one answers on the user's plan. Opus first on every plan, Pro included. ---
 MODEL_PREFERENCE=claude-opus-5-5[1m],claude-opus-5-5,claude-sonnet-5-5
 # Default thinking depth (agent.reasoning_effort) for both profiles.
 REASONING_EFFORT=high
 
-# Platform floors (Node.js 26 and Claude Code requirements).
+# --- Python environments for documents and data (Hermes' own `hermes pm environment`, per profile) -------
+DOCUMENTS_ENV_ARGS=--extra documents --extra documents-pdf
+# Versions seen on the maintainer's machine; newer is fine, older stops the stage.
+DOCUMENTS_EXPECT=openpyxl 3.1.5|python-docx 1.2.0|python-pptx 1.0.2|reportlab 5.1.0|pypdf 6.21.4|pdfplumber 0.11.10|pypdfium2 5.14.0
+DATA_ENV_REQUIREMENTS=pandas>=3.1.1,<3.2|matplotlib>=3.11.2,<3.12|openpyxl==3.1.5
+
+# --- Homebrew tools (macOS only; skipped with a warning when Homebrew isn't available) --------------------
+# Homebrew installs current versions, so these are FLOORS, not pins. poppler provides pdftotext (toolcheck).
+BREW_FORMULAE=tesseract ocrmypdf pandoc exiftool qpdf poppler
+BREW_CASKS=libreoffice
+BREW_MIN_VERSIONS=tesseract 5.5.4|ocrmypdf 17.14.2|ghostscript 10.08.0|pandoc 3.14|exiftool 13.55|qpdf 12.4.2
+# Homebrew's .pkg signer (Developer ID Installer team id), checked before the package is opened.
+HOMEBREW_PKG_TEAM_ID=927JGANW46
+TOOLCHECK_SHA256=c6b6eba0dbde22da3ead518fa541888a310e19da9e457d96e3e3b87c03f8a043
+TOOLCHECK_PASS_COUNT=6
+
+# --- Nightly backup (macOS): local zip of ~/.hermes (both profiles), 03:15, kept 14 days -----------------
+NIGHTLY_BACKUP_SHA256=839edf5c4d1e944fc623816ef37f1e22309227e95e6638f471aad101fb0bf4fe
+BACKUP_KEEP_DAYS=14
+
+# --- Platform floors (Node.js 26 and Claude Code requirements; disk for the Desktop build + tools) -------
 MACOS_MIN=13.5
 WINDOWS_MIN_BUILD=17763
-MIN_FREE_GB=10
+MIN_FREE_GB=25

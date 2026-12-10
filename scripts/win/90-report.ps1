@@ -5,13 +5,6 @@ param([string]$Notes = '')
 . (Join-Path $PSScriptRoot 'lib.ps1')
 $script:Stage = '90-report'
 $out = Join-Path $StarterRoot 'INSTALL-REPORT.md'
-function Get-Flag([string]$k) {
-    $f = Join-Path $LogDir 'flags.txt'
-    if (-not (Test-Path $f)) { return '' }
-    $v = ''
-    foreach ($l in (Get-Content $f)) { if ($l.StartsWith("$k=")) { $v = $l.Substring($k.Length + 1) } }
-    return $v
-}
 $rows = @()
 if (Test-Path $StatusFile) { $rows = @(Get-Content $StatusFile | ForEach-Object { ,($_ -split "`t") }) }
 # A stage counts as failed only if its most recent outcome is FAIL (a failure fixed by a re-run is "resolved").
@@ -38,6 +31,11 @@ L "| Warnings / failures fixed by a re-run | $warns / $resolved |"
 L "| Stages completed | $done |"
 L "| Model chosen | $(Get-Flag 'MODEL') (reasoning effort: $(Get-Flag 'EFFORT')) |"
 L "| SOUL.md sizes (chars) | work: $(Get-Flag 'SOUL_work') / home: $(Get-Flag 'SOUL_home') |"
+L "| Patches | $(Get-Flag 'PATCHES') |"
+L "| Claude plugin | $(Get-Flag 'PLUGIN') |"
+L "| Settings rows | $(Get-Flag 'CONFIG_ROWS') per profile |"
+L "| Office/OCR tools | not on Windows (macOS-only step 45) |"
+L "| Nightly backup | not on Windows (macOS-only step 48) |"
 L; L '## System'; L '```'
 if (Test-Path (Join-Path $LogDir 'system.txt')) { L ((Get-Content (Join-Path $LogDir 'system.txt')) -join "`n") }
 L ("Hermes: " + (Invoke-Hermes @('--version')).Split("`n")[0])

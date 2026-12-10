@@ -9,7 +9,7 @@ MIN="$(lock CLAUDE_CODE_MIN)"
 CLAUDE="$(claude_bin)"
 if [ -z "$CLAUDE" ]; then
   info "Installing Claude Code with Anthropic's official installer (https://claude.ai/install.sh)"
-  curl -fsSL https://claude.ai/install.sh -o "$LOG_DIR/claude-install.sh" || fail "Could not download the Claude Code installer."
+  curl -fsSL --http1.1 --retry 3 --retry-delay 10 https://claude.ai/install.sh -o "$LOG_DIR/claude-install.sh" || fail "Could not download the Claude Code installer."
   bash "$LOG_DIR/claude-install.sh" > "$LOG_DIR/05-claude-install.log" 2>&1 || { tail -20 "$LOG_DIR/05-claude-install.log"; fail "Claude Code installer failed (log: logs/05-claude-install.log)."; }
   rm -f "$LOG_DIR/claude-install.sh"
   CLAUDE="$(claude_bin)"

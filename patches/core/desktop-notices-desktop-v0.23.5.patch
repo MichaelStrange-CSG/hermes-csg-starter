@@ -1,0 +1,346 @@
+diff --git a/apps/desktop/electron/notification-ipc.test.ts b/apps/desktop/electron/notification-ipc.test.ts
+index 3425bc85ad..c21bee6351 100644
+--- a/apps/desktop/electron/notification-ipc.test.ts
++++ b/apps/desktop/electron/notification-ipc.test.ts
+@@ -26,7 +26,7 @@ vi.mock('electron', () => ({
+   }
+ }))
+ 
+-import { registerNativeNotifications } from './notification-ipc'
++import { heldBackWhileIdle, registerNativeNotifications, remoteIdleCutoffSeconds } from './notification-ipc'
+ 
+ function windowStub(focused = true) {
+   return Object.assign(new EventEmitter(), {
+@@ -174,3 +174,27 @@ it.each([
+ 
+   expect(answer?.()).toBe(expected)
+ })
++
++// LOCAL PATCH (S70): idle rule for chats served by another Mac's backend.
++it('holds back only remote notifications, only past the idle cutoff', () => {
++  expect(heldBackWhileIdle({ remote: true }, 300, () => 301)).toBe(true)
++  expect(heldBackWhileIdle({ remote: true }, 300, () => 10)).toBe(false)
++  expect(heldBackWhileIdle({ remote: false }, 300, () => 999)).toBe(false)
++  expect(heldBackWhileIdle({}, 300, () => 999)).toBe(false)
++  expect(heldBackWhileIdle({ remote: true }, 0, () => 999)).toBe(false)
++})
++
++it('reads the cutoff from the settings file; missing or bad = no gate', async () => {
++  const { mkdtempSync, writeFileSync } = await import('node:fs')
++  const { tmpdir } = await import('node:os')
++  const { join } = await import('node:path')
++  const dir = mkdtempSync(join(tmpdir(), 'notify-'))
++  const file = join(dir, 'desktop-notify.json')
++  expect(remoteIdleCutoffSeconds(file)).toBe(0)
++  writeFileSync(file, '{"remote_idle_cutoff_s": 300}')
++  expect(remoteIdleCutoffSeconds(file)).toBe(300)
++  writeFileSync(file, '{nope')
++  expect(remoteIdleCutoffSeconds(file)).toBe(0)
++  writeFileSync(file, '{"remote_idle_cutoff_s": -5}')
++  expect(remoteIdleCutoffSeconds(file)).toBe(0)
++})
+diff --git a/apps/desktop/electron/notification-ipc.ts b/apps/desktop/electron/notification-ipc.ts
+index b863556cf8..03fbebba7a 100644
+--- a/apps/desktop/electron/notification-ipc.ts
++++ b/apps/desktop/electron/notification-ipc.ts
+@@ -1,4 +1,8 @@
+-import { BrowserWindow, ipcMain, Notification } from 'electron'
++import { readFileSync } from 'node:fs'
++import { homedir } from 'node:os'
++import { join } from 'node:path'
++
++import { BrowserWindow, ipcMain, Notification, powerMonitor } from 'electron'
+ 
+ import { createEventDeduper } from './event-dedupe'
+ import { resolveNotificationAction } from './notification-actions'
+@@ -12,6 +16,24 @@ interface NotificationHost {
+   platform?: NodeJS.Platform
+ }
+ 
++/** LOCAL PATCH (S70): optional per-Mac rule for chats served by another Mac's backend (e.g. a
++ *  laptop showing a desktop Mac's chats): `{"remote_idle_cutoff_s": 300}` in ~/.hermes/desktop-notify.json holds those
++ *  notifications back while this Mac has had no keyboard/mouse input for longer than the cutoff. No file,
++ *  or no key = no gate (the usual case). Read per notification so an edit needs no restart. */
++export function remoteIdleCutoffSeconds(file = join(homedir(), '.hermes', 'desktop-notify.json')): number {
++  try {
++    const value = Number((JSON.parse(readFileSync(file, 'utf8')) as { remote_idle_cutoff_s?: unknown }).remote_idle_cutoff_s)
++
++    return Number.isFinite(value) && value > 0 ? value : 0
++  } catch {
++    return 0
++  }
++}
++
++export function heldBackWhileIdle(payload: HermesNotification | undefined, cutoff: number, idleSeconds: () => number): boolean {
++  return Boolean(payload?.remote) && cutoff > 0 && idleSeconds() > cutoff
++}
++
+ const flashingWindows = new WeakSet<BrowserWindow>()
+ 
+ export function requestAttention(window: BrowserWindow | null | undefined): void {
+@@ -51,6 +73,11 @@ export function registerNativeNotifications({
+       return false
+     }
+ 
++    // LOCAL PATCH S70: remote idle rule (see remoteIdleCutoffSeconds).
++    if (heldBackWhileIdle(payload, remoteIdleCutoffSeconds(), () => powerMonitor.getSystemIdleTime())) {
++      return false
++    }
++
+     // Peer renderers share one OS notification for the same event.
+     const key = `${payload?.kind ?? ''}:${payload?.sessionId ?? payload?.tag ?? ''}`
+ 
+diff --git a/apps/desktop/electron/notification-types.ts b/apps/desktop/electron/notification-types.ts
+index 242f2edc18..9132fe12e8 100644
+--- a/apps/desktop/electron/notification-types.ts
++++ b/apps/desktop/electron/notification-types.ts
+@@ -15,4 +15,6 @@ export interface HermesNotification {
+   /** Renderer handle for onActivate / onAction callbacks. */
+   notifyId?: string
+   actions?: { id: string; text: string; activate?: string }[]
++  /** LOCAL PATCH S70: the chat runs on another Mac's backend (renderer's connection is remote). */
++  remote?: boolean
+ }
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
+index a5f77731cd..bb1835b0a8 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
+@@ -12,6 +12,7 @@ import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock
+ import { clearSettledClarifyRequest } from '@/store/clarify'
+ import { setSessionCompacting } from '@/store/compaction'
+ import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
++import { noteTurnStartForNotify } from '@/store/native-notifications'
+ import { notify } from '@/store/notifications'
+ import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
+ import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
+@@ -173,6 +174,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
+     dropQueuedDeltas(sessionId)
+     // LOCAL PATCH S53: a fresh turn: the last list steps back so "Planning…" shows until this turn's.
+     startTurnTodos(sessionId)
++    noteTurnStartForNotify(sessionId) // LOCAL PATCH S70: scopes the waiting notice's prompt-card check
+   }
+ 
+   pruneFinishedSessionSubagents(sessionId)
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/index.ts b/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
+index 5cb2dacff9..25c6087fc5 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
+@@ -36,12 +36,12 @@ import { isTodoToolName, nextTodosFromToolEvent, parseTodoRevision } from '@/lib
+ import { anyTtsLeaseActive } from '@/lib/tts-lease'
+ import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
+ import type { ScopedServerRequest } from '@/store/gateway'
+-import { dispatchNativeNotification } from '@/store/native-notifications'
++import { attentionNotifiedThisTurn, dispatchNativeNotification } from '@/store/native-notifications'
+ import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+ import { broadcastSessionsChanged } from '@/store/session-sync'
+ import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
+ import { upsertSubagent } from '@/store/subagents'
+-import { $todosBySession, setSessionTodos } from '@/store/todos'
++import { $retainedTodosBySession, $todosBySession, setSessionTodos } from '@/store/todos'
+ import { broadcastTranscriptChanged } from '@/store/transcript-sync'
+ import { $voicePlayback } from '@/store/voice-playback'
+ import { $autoSpeakReplies } from '@/store/voice-prefs'
+@@ -1221,6 +1221,25 @@ export function useMessageStream({
+         void hydrateFromStoredSession(3, completedState.storedSessionId, sessionId)
+       }
+ 
++      // LOCAL PATCH (S70): a reply that ends with a step flagged waiting gets one needs-you notice,
++      // "Waiting on you — <chat>" with the reply's start (always shown, like a prompt card), instead of
++      // "Hermes finished"; none at all if a prompt card or approval already notified during this turn.
++      const turnTodos = $todosBySession.get()[sessionId] ?? $retainedTodosBySession.get()[sessionId]
++
++      if (turnTodos?.some(todo => todo.status === 'in_progress' && todo.waiting)) {
++        if (!attentionNotifiedThisTurn(sessionId)) {
++          dispatchNativeNotification({
++            body: turnDoneNotificationBody(text, translateNow('notifications.native.inputBody')),
++            kind: 'input',
++            namedTitleKey: 'notifications.native.waitingTitleNamed',
++            sessionId,
++            title: translateNow('notifications.native.waitingTitle')
++          })
++        }
++
++        return
++      }
++
+       dispatchNativeNotification({
+         body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
+         kind: 'turnDone',
+diff --git a/apps/desktop/src/i18n/en.ts b/apps/desktop/src/i18n/en.ts
+index 9572875a0d..4437a1b487 100644
+--- a/apps/desktop/src/i18n/en.ts
++++ b/apps/desktop/src/i18n/en.ts
+@@ -498,6 +498,9 @@ export const en: Translations = {
+       inputTitle: 'Input needed',
+       inputTitleNamed: session => `Input needed — ${session}`,
+       inputBody: 'Hermes is waiting for your response.',
++      // LOCAL PATCH (S70): a reply that ended flagged "Waiting on you"
++      waitingTitle: 'Waiting on you',
++      waitingTitleNamed: session => `Waiting on you — ${session}`,
+       turnDoneTitle: 'Hermes finished',
+       turnDoneBody: 'Message complete.',
+       turnErrorTitle: 'Turn failed',
+diff --git a/apps/desktop/src/i18n/types.ts b/apps/desktop/src/i18n/types.ts
+index 1043d22bc1..110aaa2dd1 100644
+--- a/apps/desktop/src/i18n/types.ts
++++ b/apps/desktop/src/i18n/types.ts
+@@ -529,6 +529,9 @@ export interface Translations extends NoticeTranslations {
+       inputTitle: string
+       inputTitleNamed: (session: string) => string
+       inputBody: string
++      /** LOCAL PATCH S70 (optional: other locales fall back to English). */
++      waitingTitle?: string
++      waitingTitleNamed?: (session: string) => string
+       turnDoneTitle: string
+       turnDoneBody: string
+       turnErrorTitle: string
+diff --git a/apps/desktop/src/store/native-notifications.test.ts b/apps/desktop/src/store/native-notifications.test.ts
+index bfb3f3e797..5068c19d9f 100644
+--- a/apps/desktop/src/store/native-notifications.test.ts
++++ b/apps/desktop/src/store/native-notifications.test.ts
+@@ -5,12 +5,14 @@ import { createClientSessionState } from '@/lib/chat-runtime'
+ import { $gateway } from './gateway'
+ import { setHapticsMuted } from './haptics'
+ import {
++  attentionNotifiedThisTurn,
+   clearPluginNotifyHandlers,
+   dispatchNativeNotification,
+   dispatchPluginNativeNotification,
+   invokePluginNotifyAction,
+   invokePluginNotifyActivate,
+   NATIVE_NOTIFICATION_KINDS,
++  noteTurnStartForNotify,
+   respondToApprovalAction,
+   sendTestNativeNotification,
+   setNativeNotifyEnabled,
+@@ -120,11 +122,12 @@ describe('dispatchNativeNotification focus gating', () => {
+     expect(notify).toHaveBeenCalledTimes(1)
+   })
+ 
+-  it('suppresses an attention notification for the active session when focused', () => {
++  // LOCAL PATCH (S70): needs-you notices fire even for the open chat with Hermes in front.
++  it('fires an attention notification for the active session even when focused (S70)', () => {
+     setWindowState({ focused: true, hidden: false })
+     setActiveSessionId('on-screen')
+     dispatchNativeNotification({ kind: 'approval', sessionId: 'on-screen', title: 'approve' })
+-    expect(notify).not.toHaveBeenCalled()
++    expect(notify).toHaveBeenCalledTimes(1)
+   })
+ 
+   it('fires a global completion notification while away with no active session (pet gen)', () => {
+@@ -406,3 +409,40 @@ describe('app sounds mute', () => {
+     expect(fire()).toEqual([undefined, undefined])
+   })
+ })
++
++describe('S70: needs-you notices per turn', () => {
++  it('remembers a prompt notice only for the turn it happened in', () => {
++    const sessionId = freshSession()
++    noteTurnStartForNotify(sessionId, Date.now() - 1000)
++    expect(attentionNotifiedThisTurn(sessionId)).toBe(false)
++
++    dispatchNativeNotification({ kind: 'input', sessionId, title: 'question' })
++    expect(attentionNotifiedThisTurn(sessionId)).toBe(true)
++
++    noteTurnStartForNotify(sessionId, Date.now() + 1000)
++    expect(attentionNotifiedThisTurn(sessionId)).toBe(false)
++  })
++
++  it('a completion notice is not a needs-you notice', () => {
++    const sessionId = freshSession()
++    setActiveSessionId(sessionId)
++    noteTurnStartForNotify(sessionId, Date.now() - 1000)
++    dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
++    expect(notify).toHaveBeenCalledTimes(1)
++    expect(attentionNotifiedThisTurn(sessionId)).toBe(false)
++  })
++
++  it('names the chat with the waiting template and marks local chats not remote', () => {
++    const sessionId = freshSession()
++    dispatchNativeNotification({
++      body: 'Which option?',
++      kind: 'input',
++      namedTitleKey: 'notifications.native.waitingTitleNamed',
++      sessionId,
++      title: 'Waiting on you'
++    })
++    const payload = notify.mock.calls[0][0] as { remote?: boolean; title: string }
++    expect(payload.title.startsWith('Waiting on you — ')).toBe(true)
++    expect(payload.remote).toBe(false)
++  })
++})
+diff --git a/apps/desktop/src/store/native-notifications.ts b/apps/desktop/src/store/native-notifications.ts
+index 8a070c85e6..dbd650810d 100644
+--- a/apps/desktop/src/store/native-notifications.ts
++++ b/apps/desktop/src/store/native-notifications.ts
+@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
+ import { translateNow } from '@/i18n'
+ import { browserNotificationsAllowed } from '@/lib/browser-notifications'
+ import { type HermesOpenTarget, resolveHermesOpenPath } from '@/lib/hermes-open-target'
++import { isRemoteGateway } from '@/lib/media'
+ import { isBrowserHostedDesktop } from '@/lib/platform'
+ import { persistString, storedString } from '@/lib/storage'
+ 
+@@ -39,8 +40,29 @@ export const NATIVE_NOTIFICATION_KINDS: readonly NativeNotificationKind[] = [
+ ]
+ 
+ // Blocking prompts — surface even while focused if they're for another session.
++// LOCAL PATCH (S70): ...and for the open chat too. Hermes being the front app doesn't mean
++// anyone is looking at it (several monitors, another window), so a needs-you alert is never gated on focus.
++// An optional approval-alert plugin, where installed, stands down while this app runs.
+ const ATTENTION_KINDS = new Set<NativeNotificationKind>(['approval', 'input'])
+ 
++/** LOCAL PATCH S70: when each session last raised a needs-you notice, and when its current turn began,
++ *  so a reply ending "Waiting on you" after a prompt card already notified in the same turn stays quiet. */
++const lastAttentionAt = new Map<string, number>()
++const turnStartedAt = new Map<string, number>()
++
++export function noteTurnStartForNotify(sessionId: string, now = Date.now()) {
++  if (sessionId) {
++    turnStartedAt.set(sessionId, now)
++  }
++}
++
++export function attentionNotifiedThisTurn(sessionId: string): boolean {
++  const at = lastAttentionAt.get(sessionId)
++  const start = turnStartedAt.get(sessionId)
++
++  return at !== undefined && start !== undefined && at >= start
++}
++
+ export interface NativeNotificationPrefs {
+   enabled: boolean
+   kinds: Record<NativeNotificationKind, boolean>
+@@ -152,9 +174,9 @@ function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, glo
+     return isBackgrounded()
+   }
+ 
+-  // Attention kinds break through for an off-screen session even while focused.
++  // Attention kinds always fire (LOCAL PATCH S70; upstream: only while away or for another session).
+   if (ATTENTION_KINDS.has(kind)) {
+-    return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get())
++    return true
+   }
+ 
+   // Completion kinds: only the active session, only while away — so a busy
+@@ -297,6 +319,10 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
+     return false
+   }
+ 
++  if (input.sessionId && ATTENTION_KINDS.has(input.kind)) {
++    lastAttentionAt.set(input.sessionId, Date.now()) // LOCAL PATCH S70
++  }
++
+   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
+   const title = namedKey && input.sessionId ? withSessionLabel(namedKey, input.sessionId) : input.title
+ 
+@@ -308,6 +334,9 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
+     icon: input.icon,
+     kind: input.kind,
+     notifyId: input.notifyId,
++    // LOCAL PATCH S70: a chat served by another Mac's backend; the main process can hold these back while
++    // this Mac is idle (~/.hermes/desktop-notify.json remote_idle_cutoff_s: a second Mac's rule).
++    remote: isRemoteGateway(),
+     sessionId: input.sessionId ?? undefined,
+     // The app-sounds mute also silences OS notification sounds.
+     silent: $hapticsMuted.get() || input.silent,

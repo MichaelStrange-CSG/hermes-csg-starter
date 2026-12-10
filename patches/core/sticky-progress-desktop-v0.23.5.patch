@@ -1,0 +1,913 @@
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/index.tsx b/apps/desktop/src/app/chat/composer/status-stack/index.tsx
+index 002eb9df7b..1a47669c35 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/index.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/index.tsx
+@@ -1,5 +1,5 @@
+ import { useStore } from '@nanostores/react'
+-import { type ReactNode, useEffect, useMemo } from 'react'
++import { type ReactNode, useEffect, useMemo, useState } from 'react'
+ import { useNavigate } from 'react-router'
+ 
+ import { blurComposerInput } from '@/app/chat/composer/focus'
+@@ -18,6 +18,7 @@ import { Codicon } from '@/components/ui/codicon'
+ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
+ import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+ import { type Translations, useI18n } from '@/i18n'
++import { LiveDuration } from '@/lib/statusbar'
+ import { todoTree } from '@/lib/todos'
+ import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
+ import { cn } from '@/lib/utils'
+@@ -37,7 +38,7 @@ import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview
+ import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
+ import { $sharedMetricsConsent, sharedMetricsOfferPending } from '@/store/shared-metrics'
+ import { $threadScrolledUpBySession } from '@/store/thread-scroll'
+-import { $retainedTodosBySession, $todoOutcomeBySession, $todosBySession } from '@/store/todos'
++import { $retainedTodosBySession, $todoOutcomeBySession, $todosBySession, $todoThisTurnBySession } from '@/store/todos'
+ import { openSessionInNewWindow } from '@/store/windows'
+ 
+ import { PreviewStatusRow } from './preview-row'
+@@ -45,7 +46,15 @@ import { SessionControlSections } from './session-control'
+ import { useSessionValue } from './session-control-utils'
+ import { StatusItemRow } from './status-row'
+ import { SubagentSection } from './subagent-section'
+-import { rowTone, TodoProgressBar, TodoProgressPercent, TodoProgressTag, todoProgressTone } from './todo-progress'
++import {
++  rowTone,
++  TodoCurrentStep,
++  TodoPlanningBar,
++  TodoProgressBar,
++  TodoProgressPercent,
++  TodoProgressTag,
++  todoProgressTone
++} from './todo-progress'
+ import { useSubagentSnapshot } from './use-subagent-snapshot'
+ 
+ // Slow safety-net poll for silent exits (processes without notify_on_complete
+@@ -131,7 +140,17 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+   const liveTodos = useSessionSlice($todosBySession, sessionId)
+   const todoOutcome = useSessionValue($todoOutcomeBySession, sessionId)
+   const busy = useStore(useSessionView().$busy)
++  // LOCAL PATCH S53: "Planning…" row timing, and whether the retained list belongs to the latest turn.
++  const turnStartedAt = useStore(useSessionView().$turnStartedAt)
++  const todoThisTurn = useSessionValue($todoThisTurnBySession, sessionId)
+   const previews = useSessionSlice($previewStatusBySession, sessionId)
++  const planning = busy && !(liveTodos?.length > 0)
++  // A turn started on another surface (phone, CLI) has no local start time: count from when the row appeared.
++  const [planningSince, setPlanningSince] = useState<null | number>(null)
++
++  useEffect(() => {
++    setPlanningSince(planning ? (turnStartedAt ?? Date.now()) : null)
++  }, [planning, turnStartedAt])
+   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+ 
+   const surfaceId = useComposerSurfaceId()
+@@ -288,7 +307,11 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+                 </Button>
+               </Tip>
+             ) : liveTone ? (
+-              <TodoProgressPercent todos={liveTodos} tone={liveTone} />
++              // LOCAL PATCH S53 (step name): the tag moves next to the % so the step name can truncate.
++              <>
++                <TodoProgressTag tone={liveTone} />
++                <TodoProgressPercent todos={liveTodos} tone={liveTone} />
++              </>
+             ) : undefined
+           }
+           collapsedIndicator={
+@@ -306,7 +329,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+             liveTone ? (
+               <>
+                 {groupLabel(group, t.statusStack)}
+-                <TodoProgressTag tone={liveTone} />
++                <TodoCurrentStep todos={liveTodos} tone={liveTone} />
+               </>
+             ) : (
+               groupLabel(group, t.statusStack)
+@@ -329,6 +352,29 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+     })
+   }
+ 
++  // LOCAL PATCH S53: a reply is running and this turn has no task list yet: show "Planning…" with
++  // grey moving stripes and the elapsed time, where the task list will appear.
++  if (planning && !groups.some(group => group.type === 'todo')) {
++    sections.push({
++      key: 'planning-todo',
++      node: (
++        <StatusSection
++          accessory={
++            <span className="pr-1.5 text-xs tabular-nums text-muted-foreground" data-slot="todo-planning-time">
++              <LiveDuration since={planningSince} />
++            </span>
++          }
++          defaultCollapsed
++          icon={<Codicon className="text-muted-foreground/70" name="checklist" size="0.8rem" />}
++          label={<span className="text-muted-foreground">Planning…</span>}
++          preview={<TodoPlanningBar />}
++        >
++          <TodoPlanningBar />
++        </StatusSection>
++      )
++    })
++  }
++
+   // A settled snapshot is reviewable but never re-enters the live progress
+   // feed. Only show this disclosure once the live Todo section has retired.
+   if (!busy && retainedTodos.length > 0 && !groups.some(group => group.type === 'todo')) {
+@@ -341,13 +387,20 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+       key: 'retained-todo',
+       node: (
+         <StatusSection
+-          accessory={<TodoProgressPercent todos={retainedTodos} tone={tone} />}
++          accessory={
++            <>
++              <TodoProgressTag tone={tone} />
++              <TodoProgressPercent todos={retainedTodos} tone={tone} />
++            </>
++          }
+           defaultCollapsed
+           icon={<Codicon className="text-muted-foreground/70" name="checklist" size="0.8rem" />}
+           label={
+             <>
+-              {t.statusStack.previousTodos(done, retainedTodos.length)}
+-              <TodoProgressTag tone={tone} />
++              {todoThisTurn
++                ? t.statusStack.todos(done, retainedTodos.length) // LOCAL PATCH S53: this turn's list, kept
++                : t.statusStack.previousTodos(done, retainedTodos.length)}
++              <TodoCurrentStep todos={retainedTodos} tone={tone} />
+             </>
+           }
+           preview={bar}
+@@ -363,6 +416,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+                 title: todo.content,
+                 todoStatus: todo.status,
+                 ...(todo.status === 'in_progress' && toneForRow ? { todoTone: toneForRow } : {}),
++                ...(todo.error && todo.status !== 'cancelled' ? { todoTone: 'failed' as const } : {}),
+                 type: 'todo'
+               }}
+               key={todo.id}
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx b/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx
+index 8bdb952487..c29693b313 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx
+@@ -43,7 +43,11 @@ function leadingGlyph(item: ComposerStatusItem, s: Translations['statusStack'],
+   }
+ 
+   // LOCAL PATCH S46: the step a list stopped on (red ✕) or is waiting on the user for (yellow ‖).
+-  if (item.todoStatus === 'in_progress' && item.todoTone) {
++  // LOCAL PATCH S53: a step marked error (any status but cancelled) also shows the red ✕.
++  if (
++    item.todoTone &&
++    (item.todoStatus === 'in_progress' || (item.todoTone === 'failed' && item.todoStatus !== 'cancelled'))
++  ) {
+     return item.todoTone === 'waiting' ? (
+       <Codicon className="text-yellow-400" name="debug-pause" size="0.8rem" />
+     ) : (
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
+index 5f2dd6ba71..1c58b4382c 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
+@@ -4,19 +4,23 @@ import { MemoryRouter } from 'react-router'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
+ 
+ import { mergeTodoItems, parseTodoPatch, parseTodos, type TodoItem, todoPercent } from '@/lib/todos'
++import { $busy } from '@/store/session'
+ import {
+   $retainedTodosBySession,
+   $todoOutcomeBySession,
+   $todosBySession,
++  clearActiveSessionTodos,
+   clearSessionTodos,
++  endTurnTodos,
+   failSessionTodos,
+   restoreSessionTodosFromSnapshot,
+   setSessionTodos,
+   setTodoOutcome,
++  startTurnTodos,
+   stopSessionTodos
+ } from '@/store/todos'
+ 
+-import { todoProgressTone } from './todo-progress'
++import { todoCurrentStep, TodoProgressBar, todoProgressTone } from './todo-progress'
+ 
+ import { ComposerStatusStack } from './index'
+ 
+@@ -40,6 +44,7 @@ afterEach(() => {
+   $todosBySession.set({})
+   $retainedTodosBySession.set({})
+   $todoOutcomeBySession.set({})
++  $busy.set(false)
+ })
+ 
+ describe('weights in the todo model', () => {
+@@ -123,6 +128,179 @@ describe('store', () => {
+   })
+ })
+ 
++describe('segment colours (LOCAL PATCH S53)', () => {
++  const three = (second: TodoItem['status'], extra: Partial<TodoItem> = {}): TodoItem[] => [
++    { content: 'one', id: '1', status: 'completed' },
++    { content: 'two', id: '2', status: second, ...extra },
++    { content: 'three', id: '3', status: 'pending' }
++  ]
++
++  const segs = (container: HTMLElement) =>
++    Array.from(container.querySelectorAll<HTMLElement>('[data-slot="todo-progress-bar"] > span'))
++
++  const fillOf = (seg: HTMLElement) => seg.querySelector('[data-slot="todo-progress-fill"]')?.className ?? ''
++
++  it('waiting: done steps keep the normal colour, only the waiting step is yellow, pending grey', () => {
++    const { container } = render(<TodoProgressBar todos={three('in_progress', { waiting: true })} tone="waiting" />)
++    const [one, two, three_] = segs(container)
++
++    expect(fillOf(one)).toContain('bg-primary')
++    expect(fillOf(one)).not.toContain('yellow')
++    expect(two.className).toContain('ring-yellow-400')
++    expect(two.dataset.waiting).toBe('true')
++    expect(three_.className).toContain('bg-muted-foreground/25')
++  })
++
++  it('waiting at turn end with no step in progress: the first pending step is the yellow one', () => {
++    const { container } = render(<TodoProgressBar todos={three('pending')} tone="waiting" />)
++    const [one, two, three_] = segs(container)
++
++    expect(fillOf(one)).toContain('bg-primary')
++    expect(two.className).toContain('ring-yellow-400')
++    expect(three_.className).not.toContain('yellow')
++  })
++
++  it('stopped or failed: every segment is red', () => {
++    for (const tone of ['stopped', 'failed'] as const) {
++      const { container, unmount } = render(<TodoProgressBar todos={three('in_progress')} tone={tone} />)
++      const [one, two] = segs(container)
++
++      expect(fillOf(one)).toContain('bg-red-500')
++      expect(two.className).toContain('ring-red-500')
++      unmount()
++    }
++  })
++
++  it('a step marked error is red on its own segment; the rest keep their colours', () => {
++    const todos: TodoItem[] = [
++      { content: 'one', error: true, id: '1', status: 'completed' },
++      { content: 'two', id: '2', status: 'completed' },
++      { content: 'three', id: '3', status: 'in_progress' }
++    ]
++
++    const { container } = render(<TodoProgressBar todos={todos} tone="running" />)
++    const [one, two, three_] = segs(container)
++
++    expect(one.dataset.error).toBe('true')
++    expect(fillOf(one)).toContain('bg-red-500')
++    expect(fillOf(two)).toContain('bg-primary')
++    expect(three_.className).toContain('todo-progress-stripes')
++  })
++
++  it('a finished list is all green, an errored step stays red', () => {
++    const todos: TodoItem[] = [
++      { content: 'one', error: true, id: '1', status: 'completed' },
++      { content: 'two', id: '2', status: 'completed' }
++    ]
++
++    const { container } = render(<TodoProgressBar todos={todos} tone="done" />)
++    const [one, two] = segs(container)
++
++    expect(fillOf(one)).toContain('bg-red-500')
++    expect(fillOf(two)).toContain('bg-emerald-500')
++  })
++})
++
++describe('step name in the header (LOCAL PATCH S53)', () => {
++  const list = (second: TodoItem['status'], extra: Partial<TodoItem> = {}): TodoItem[] => [
++    { content: 'one', id: '1', status: 'completed' },
++    { content: 'Rebuild Desktop app', id: '2', status: second, ...extra },
++    { content: 'three', id: '3', status: 'pending' }
++  ]
++
++  it('picks the in_progress step, the first pending one when waiting or stopped, none when done', () => {
++    expect(todoCurrentStep(list('in_progress'), 'running')).toBe('Rebuild Desktop app')
++    expect(todoCurrentStep(list('pending'), 'running')).toBeNull()
++    expect(todoCurrentStep(list('pending'), 'waiting')).toBe('Rebuild Desktop app')
++    expect(todoCurrentStep(list('pending'), 'stopped')).toBe('Rebuild Desktop app')
++    expect(todoCurrentStep(list('in_progress'), 'idle')).toBeNull()
++    expect(todoCurrentStep(list('completed').map(t => ({ ...t, status: 'completed' as const })), 'done')).toBeNull()
++  })
++
++  it('shows " · name" after the count while running, with the % on the right', () => {
++    setSessionTodos('owner', list('in_progress'), 1)
++    const { container } = render(stack())
++
++    expect(container.querySelector('[data-slot="todo-current-step"]')?.textContent).toBe(' · Rebuild Desktop app')
++  })
++
++  it('names the step it waits on at turn end, with the tag beside the %', () => {
++    setSessionTodos('owner', list('in_progress'), 1)
++    act(() => {
++      endTurnTodos('owner')
++      clearActiveSessionTodos('owner')
++    })
++    const { container } = render(stack())
++
++    expect(container.querySelector('[data-slot="todo-current-step"]')?.textContent).toBe(' · Rebuild Desktop app')
++    const tag = container.querySelector('[data-slot="todo-progress-tag"]')
++    expect(tag?.textContent).toBe('Waiting on you')
++    expect(tag?.nextElementSibling?.getAttribute('data-slot')).toBe('todo-progress-percent')
++  })
++
++  it('shows no name once the list is finished', () => {
++    setSessionTodos('owner', list('completed').map(t => ({ ...t, status: 'completed' as const })), 1)
++    const { container } = render(stack())
++
++    expect(container.querySelector('[data-slot="todo-current-step"]')).toBeNull()
++  })
++})
++
++describe('sticky bar (LOCAL PATCH S53)', () => {
++  it('shows "Planning…" with grey stripes while a reply runs and has no list yet', () => {
++    $busy.set(true)
++    const { container } = render(stack())
++
++    expect(screen.getByText('Planning…')).toBeTruthy()
++    expect(container.querySelector('[data-slot="todo-progress-bar"]')?.getAttribute('data-tone')).toBe('planning')
++    expect(container.querySelector('[data-status="planning"]')?.className).toContain('todo-progress-stripes')
++  })
++
++  it('replaces "Planning…" with the real bar as soon as the turn writes its list', () => {
++    $busy.set(true)
++    render(stack())
++    act(() => setSessionTodos('owner', job(1, 1), 1))
++
++    expect(screen.queryByText('Planning…')).toBeNull()
++    expect(screen.getByText('7%')).toBeTruthy()
++  })
++
++  it('keeps a finished list green after the turn, and brings it back as "Previous" after a list-free reply', () => {
++    setSessionTodos('owner', job(8, -1), 1)
++    endTurnTodos('owner')
++    const { container } = render(stack())
++    expect(screen.getByText('100%').className).toContain('text-emerald-500')
++
++    act(() => {
++      startTurnTodos('owner')
++      $busy.set(true)
++    })
++    expect(screen.getByText('Planning…')).toBeTruthy()
++
++    act(() => {
++      endTurnTodos('owner')
++      $busy.set(false)
++    })
++    expect(screen.queryByText('Planning…')).toBeNull()
++    expect(screen.getByText(/Previous tasks 8\/8/)).toBeTruthy()
++    expect(container.querySelector('[data-slot="todo-progress-bar"]')?.getAttribute('data-tone')).toBe('done')
++  })
++
++  it('a turn that ends with open steps keeps the bar, yellow, labelled as this turn\'s tasks', () => {
++    setSessionTodos('owner', job(2, 2), 1)
++    act(() => {
++      // the turn-end path in message-stream.ts: outcome first, then the open list leaves the live feed
++      endTurnTodos('owner')
++      clearActiveSessionTodos('owner')
++    })
++    render(stack())
++
++    expect(screen.getByText('Waiting on you')).toBeTruthy()
++    expect(screen.getByText(/^Tasks 2\/8/)).toBeTruthy()
++    expect(screen.getByText('79%').className).toContain('text-yellow-400')
++  })
++})
++
+ describe('status stack', () => {
+   it('shows the weighted % and a segment per step on the live list', () => {
+     $todosBySession.set({ owner: job(2, 2) })
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
+index 3620b6f18e..039a816aec 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
+@@ -117,6 +117,36 @@ export function useCountUp(target: number): number {
+   return shown
+ }
+ 
++/** LOCAL PATCH (S53, step name): the step the header names. Running: the in_progress step
++ *  (none between steps). Waiting / stopped / failed: the in_progress step, else the first pending one
++ *  (the step it waits or stopped on). Finished, idle and planning: none. */
++export function todoCurrentStep(todos: readonly TodoItem[], tone: TodoTone): null | string {
++  if (tone === 'done' || tone === 'idle') {
++    return null
++  }
++
++  const ordered = todoTree(todos).map(([item]) => item)
++  const current = ordered.find(item => item.status === 'in_progress')
++
++  if (current) {
++    return current.content
++  }
++
++  return tone === 'running' ? null : (ordered.find(item => item.status === 'pending')?.content ?? null)
++}
++
++/** LOCAL PATCH S53: " · step name" after "Tasks n/N"; the label truncates here first in a narrow window. */
++export function TodoCurrentStep({ todos, tone }: { todos: readonly TodoItem[]; tone: TodoTone }) {
++  const name = todoCurrentStep(todos, tone)
++
++  return name ? (
++    <span className="text-muted-foreground/70" data-slot="todo-current-step">
++      {' · '}
++      {name}
++    </span>
++  ) : null
++}
++
+ export function TodoProgressTag({ tone }: { tone: TodoTone }) {
+   const tag = TAGS[tone]
+ 
+@@ -146,6 +176,19 @@ export function TodoProgressPercent({ todos, tone }: { todos: readonly TodoItem[
+   )
+ }
+ 
++/** LOCAL PATCH (S53): the bar while a reply runs and its task list doesn't exist yet: one
++ *  full-width segment of grey moving stripes (the S48 stripes, muted). */
++export function TodoPlanningBar() {
++  return (
++    <div aria-hidden className="mx-2.5 mb-1.5 mt-0.5 flex h-1 gap-0.5" data-slot="todo-progress-bar" data-tone="planning">
++      <span
++        className="todo-progress-stripes relative min-w-[3px] flex-1 overflow-hidden rounded-[2px] text-muted-foreground"
++        data-status="planning"
++      />
++    </div>
++  )
++}
++
+ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; tone: TodoTone }) {
+   const items = todoTree(todos)
+     .map(([item]) => item)
+@@ -155,10 +198,35 @@ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; t
+     return null
+   }
+ 
++  // LOCAL PATCH (S53): only a stopped/failed list colours every segment (red); a finished
++  // list is all green. Waiting tints just the step it waits on (the in_progress one, or the first
++  // pending one when the reply ended with no step in progress); finished steps keep the normal colour.
++  // A step marked `error` is red on its own segment.
++  const listRed = tone === 'failed' || tone === 'stopped'
++  const fill = listRed || tone === 'done' || tone === 'idle' ? FILL[tone] : FILL.running
++
++  const waitingId =
++    tone === 'waiting'
++      ? (items.find(item => item.status === 'in_progress') ?? items.find(item => item.status === 'pending'))?.id
++      : undefined
++
+   return (
+     <div aria-hidden className="mx-2.5 mb-1.5 mt-0.5 flex h-1 gap-0.5" data-slot="todo-progress-bar" data-tone={tone}>
+       {items.map(item => {
+-        const halt = item.status === 'in_progress' ? HALT[tone] : undefined
++        const errorSegment = Boolean(item.error) && !listRed
++
++        const halt =
++          item.id === waitingId
++            ? HALT.waiting
++            : item.status === 'in_progress'
++              ? listRed
++                ? HALT[tone]
++                : errorSegment
++                  ? HALT.failed
++                  : undefined
++              : errorSegment && item.status === 'pending'
++                ? HALT.failed
++                : undefined
+ 
+         // S48: one element per step whose inner fill grows 0 -> 100% when the step completes (a CSS
+         // width transition, so a list that opens already finished shows full bars without animating).
+@@ -166,17 +234,20 @@ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; t
+           <span
+             className={cn(
+               'relative min-w-[3px] overflow-hidden rounded-[2px]',
+-              item.status === 'in_progress'
+-                ? (halt ?? 'todo-progress-stripes text-primary')
+-                : 'bg-muted-foreground/25'
++              halt ?? (item.status === 'in_progress' ? 'todo-progress-stripes text-primary' : 'bg-muted-foreground/25')
+             )}
++            data-error={errorSegment ? 'true' : undefined}
+             data-status={item.status}
++            data-waiting={item.id === waitingId ? 'true' : undefined}
+             key={item.id}
+             style={{ flexBasis: 0, flexGrow: todoWeight(item) }}
+           >
+             {!halt && (
+               <span
+-                className={cn('todo-progress-fill absolute inset-y-0 left-0 rounded-[2px]', FILL[tone])}
++                className={cn(
++                  'todo-progress-fill absolute inset-y-0 left-0 rounded-[2px]',
++                  errorSegment ? FILL.failed : fill
++                )}
+                 data-slot="todo-progress-fill"
+                 style={{ width: item.status === 'completed' ? '100%' : '0%' }}
+               />
+diff --git a/apps/desktop/src/app/contrib/hooks/use-background-sync.ts b/apps/desktop/src/app/contrib/hooks/use-background-sync.ts
+index 24828e77ce..8a965ac94f 100644
+--- a/apps/desktop/src/app/contrib/hooks/use-background-sync.ts
++++ b/apps/desktop/src/app/contrib/hooks/use-background-sync.ts
+@@ -550,7 +550,7 @@ export async function hydrateStoredSessionTranscript({
+           clearSessionTodos(runtimeSessionId)
+         }
+       } else if (restored) {
+-        setSessionTodos(runtimeSessionId, restored)
++        setSessionTodos(runtimeSessionId, restored, undefined, true) // LOCAL PATCH S53: hydrated
+       } else {
+         clearActiveSessionTodos(runtimeSessionId)
+       }
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
+index 80f7178e09..a5f77731cd 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
+@@ -23,7 +23,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
+ import { $sessionStates } from '@/store/session-states'
+ import { lightDesktopMessagingCompletion } from '@/store/session-unread'
+ import { pruneFinishedSessionSubagents } from '@/store/subagents'
+-import { clearActiveSessionTodos, failSessionTodos, setTodoOutcome } from '@/store/todos'
++import { clearActiveSessionTodos, endTurnTodos, failSessionTodos, startTurnTodos } from '@/store/todos'
+ 
+ import { continueStoppedReply } from '../interrupted-reply'
+ import { segmentStamp } from '../segment-identity'
+@@ -171,6 +171,8 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
+     flushQueuedDeltas(sessionId)
+   } else {
+     dropQueuedDeltas(sessionId)
++    // LOCAL PATCH S53: a fresh turn: the last list steps back so "Planning…" shows until this turn's.
++    startTurnTodos(sessionId)
+   }
+ 
+   pruneFinishedSessionSubagents(sessionId)
+@@ -430,7 +432,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
+       if (payload?.status === 'error') {
+         failSessionTodos(sessionId)
+       } else {
+-        setTodoOutcome(sessionId, null)
++        endTurnTodos(sessionId) // LOCAL PATCH S53: open steps at turn end = yellow "Waiting on you"
+       }
+     }
+ 
+diff --git a/apps/desktop/src/lib/todos.test.ts b/apps/desktop/src/lib/todos.test.ts
+index 936082c3b4..1f2ce40f5c 100644
+--- a/apps/desktop/src/lib/todos.test.ts
++++ b/apps/desktop/src/lib/todos.test.ts
+@@ -193,6 +193,29 @@ describe('latestSessionTodos', () => {
+   })
+ })
+ 
++describe('per-step error (LOCAL PATCH S53)', () => {
++  it('parses error on any status but cancelled', () => {
++    expect(
++      parseTodos([
++        { content: 'a', error: true, id: '1', status: 'completed' },
++        { content: 'b', error: true, id: '2', status: 'cancelled' }
++      ])
++    ).toEqual([
++      { content: 'a', error: true, id: '1', status: 'completed' },
++      { content: 'b', id: '2', status: 'cancelled' }
++    ])
++  })
++
++  it('merge sets and clears error, and cancelling drops it', () => {
++    const list = [{ content: 'a', id: '1', status: 'in_progress' as const }]
++    const set = mergeTodoItems(list, [{ error: true, id: '1' }])
++
++    expect(set[0].error).toBe(true)
++    expect(mergeTodoItems(set, [{ error: false, id: '1' }])[0].error).toBeUndefined()
++    expect(mergeTodoItems(set, [{ id: '1', status: 'cancelled' }])[0].error).toBeUndefined()
++  })
++})
++
+ describe('mergeTodoItems', () => {
+   const list = [
+     { content: 'Fix C', id: 'c', status: 'in_progress' as const },
+diff --git a/apps/desktop/src/lib/todos.ts b/apps/desktop/src/lib/todos.ts
+index 58b0696beb..bbae4a8ba1 100644
+--- a/apps/desktop/src/lib/todos.ts
++++ b/apps/desktop/src/lib/todos.ts
+@@ -10,6 +10,8 @@ export interface TodoItem {
+   // "paused waiting on the user" for the in_progress item. Core tools/todo_tool.py writes both.
+   waiting?: boolean
+   weight?: number
++  /** LOCAL PATCH (S53): this step hit an error while the job went on (red segment). */
++  error?: boolean
+ }
+ 
+ /** One item from a `merge: true` write. Content is optional so a status-only
+@@ -20,6 +22,7 @@ export interface TodoPatch {
+   status?: TodoStatus
+   waiting?: boolean
+   weight?: null | number
++  error?: boolean // LOCAL PATCH S53
+ }
+ 
+ /** LOCAL PATCH S46: an item's weight for the progress bar (1-100, default 1). */
+@@ -45,12 +48,17 @@ const parseWeight = (v: unknown): number | undefined => {
+ }
+ 
+ /** Optional progress fields of a raw item (LOCAL PATCH S46). */
+-function progressFields(item: Record<string, unknown>, status: TodoStatus): Pick<TodoItem, 'waiting' | 'weight'> {
++function progressFields(
++  item: Record<string, unknown>,
++  status: TodoStatus
++): Pick<TodoItem, 'error' | 'waiting' | 'weight'> {
+   const weight = parseWeight(item.weight)
+ 
+   return {
+     ...(weight !== undefined ? { weight } : {}),
+-    ...(item.waiting === true && status === 'in_progress' ? { waiting: true } : {})
++    ...(item.waiting === true && status === 'in_progress' ? { waiting: true } : {}),
++    // LOCAL PATCH S53: per-step error, on any status but cancelled (core _apply_progress_fields).
++    ...(item.error === true && status !== 'cancelled' ? { error: true } : {})
+   }
+ }
+ 
+@@ -119,7 +127,11 @@ function parsePatchArray(value: unknown[]): TodoPatch[] {
+       patch.waiting = item.waiting === true
+     }
+ 
+-    return patch.status || patch.content || 'weight' in patch || 'waiting' in patch ? [patch] : []
++    if (Object.hasOwn(item, 'error')) {
++      patch.error = item.error === true // LOCAL PATCH S53
++    }
++
++    return patch.status || patch.content || 'weight' in patch || 'waiting' in patch || 'error' in patch ? [patch] : []
+   })
+ }
+ 
+@@ -277,6 +289,19 @@ export function mergeTodoItems(current: readonly TodoItem[], patch: readonly Tod
+     if (cur.status !== 'in_progress') {
+       delete cur.waiting
+     }
++
++    // LOCAL PATCH S53: per-step error (same rules as core).
++    if ('error' in item) {
++      if (item.error) {
++        cur.error = true
++      } else {
++        delete cur.error
++      }
++    }
++
++    if (cur.status === 'cancelled') {
++      delete cur.error
++    }
+   }
+ 
+   return next
+diff --git a/apps/desktop/src/store/composer-status.ts b/apps/desktop/src/store/composer-status.ts
+index 31dd868637..365f78e55d 100644
+--- a/apps/desktop/src/store/composer-status.ts
++++ b/apps/desktop/src/store/composer-status.ts
+@@ -182,6 +182,8 @@ const todoToItem = (t: TodoItem, depth: number): ComposerStatusItem => ({
+   title: t.content,
+   todoStatus: t.status,
+   ...(t.waiting && t.status === 'in_progress' ? { todoTone: 'waiting' as const } : {}),
++  // LOCAL PATCH S53: a step that hit an error shows the red ✕ whatever its status.
++  ...(t.error && t.status !== 'cancelled' ? { todoTone: 'failed' as const } : {}),
+   type: 'todo'
+ })
+ 
+diff --git a/apps/desktop/src/store/todos.test.ts b/apps/desktop/src/store/todos.test.ts
+index 29a67419fb..24d0923fab 100644
+--- a/apps/desktop/src/store/todos.test.ts
++++ b/apps/desktop/src/store/todos.test.ts
+@@ -4,12 +4,17 @@ import type { TodoItem } from '@/lib/todos'
+ 
+ import {
+   $retainedTodosBySession,
++  $todoOutcomeBySession,
+   $todoRevisionsBySession,
+   $todosBySession,
++  $todoThisTurnBySession,
+   clearActiveSessionTodos,
+   clearSessionTodos,
++  endTurnTodos,
+   restoreSessionTodosFromSnapshot,
+   setSessionTodos,
++  setTodoOutcome,
++  startTurnTodos,
+   todosForHydration
+ } from './todos'
+ 
+@@ -22,6 +27,7 @@ describe('setSessionTodos finished-list auto-clear', () => {
+ 
+   afterEach(() => {
+     clearSessionTodos('s1')
++    clearSessionTodos('toString')
+     vi.useRealTimers()
+   })
+ 
+@@ -33,8 +39,18 @@ describe('setSessionTodos finished-list auto-clear', () => {
+     expect($todosBySession.get().s1).toHaveLength(2)
+   })
+ 
+-  it('drops the list shortly after every item completes', () => {
+-    setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'cancelled')])
++  // LOCAL PATCH S53: only a list restored from history lingers; a list finished live stays.
++  it('keeps a list finished during the turn until the next turn starts', () => {
++    setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'cancelled')], 3)
++
++    vi.advanceTimersByTime(60_000)
++
++    expect($todosBySession.get().s1).toHaveLength(2)
++    expect($todoThisTurnBySession.get().s1).toBe(true)
++  })
++
++  it('drops a hydrated list shortly after every item completes', () => {
++    setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'cancelled')], undefined, true)
+ 
+     expect($todosBySession.get().s1).toHaveLength(2)
+ 
+@@ -44,7 +60,7 @@ describe('setSessionTodos finished-list auto-clear', () => {
+   })
+ 
+   it('clears finished lists for session ids that collide with object prototype keys', () => {
+-    setSessionTodos('toString', [todo('a', 'completed')])
++    setSessionTodos('toString', [todo('a', 'completed')], undefined, true)
+ 
+     vi.advanceTimersByTime(5_000)
+ 
+@@ -52,7 +68,7 @@ describe('setSessionTodos finished-list auto-clear', () => {
+   })
+ 
+   it('cancels the pending clear when a new active list arrives', () => {
+-    setSessionTodos('s1', [todo('a', 'completed')])
++    setSessionTodos('s1', [todo('a', 'completed')], undefined, true)
+     vi.advanceTimersByTime(2_000)
+ 
+     // The next turn starts a fresh plan before the linger expires.
+@@ -82,7 +98,7 @@ describe('clearActiveSessionTodos (turn-end cleanup)', () => {
+   })
+ 
+   it('leaves a finished list to its normal linger instead of clearing immediately', () => {
+-    setSessionTodos('s1', [todo('a', 'completed')])
++    setSessionTodos('s1', [todo('a', 'completed')], undefined, true)
+ 
+     clearActiveSessionTodos('s1')
+ 
+@@ -103,6 +119,49 @@ describe('clearActiveSessionTodos (turn-end cleanup)', () => {
+   })
+ })
+ 
++describe('turn boundaries (LOCAL PATCH S53)', () => {
++  afterEach(() => {
++    clearSessionTodos('s1')
++  })
++
++  it('a new turn moves the live list to the snapshot, so Planning shows until a new list', () => {
++    setSessionTodos('s1', [todo('a', 'completed')], 1)
++
++    startTurnTodos('s1')
++
++    expect($todosBySession.get().s1).toBeUndefined()
++    expect($retainedTodosBySession.get().s1).toHaveLength(1)
++    expect($todoThisTurnBySession.get().s1).toBeUndefined()
++  })
++
++  it('a turn ending with open steps marks the list waiting; a finished one clears the outcome', () => {
++    setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'pending')], 1)
++    endTurnTodos('s1')
++    expect($todoOutcomeBySession.get().s1).toBe('waiting')
++
++    setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'completed')], 2)
++    endTurnTodos('s1')
++    expect($todoOutcomeBySession.get().s1).toBeUndefined()
++  })
++
++  it('keeps a stopped or failed outcome at turn end, and clears waiting when the next turn starts', () => {
++    setSessionTodos('s1', [todo('a', 'in_progress')], 1)
++    setTodoOutcome('s1', 'stopped')
++    endTurnTodos('s1')
++    expect($todoOutcomeBySession.get().s1).toBe('stopped')
++
++    setTodoOutcome('s1', 'waiting')
++    startTurnTodos('s1')
++    expect($todoOutcomeBySession.get().s1).toBeUndefined()
++  })
++
++  it('a list restored from history is not this turn\'s list', () => {
++    restoreSessionTodosFromSnapshot('s1', { revision: 4, todos: [todo('a', 'completed')] }, false)
++
++    expect($todoThisTurnBySession.get().s1).toBeUndefined()
++  })
++})
++
+ describe('todosForHydration (stale-active guard on restore)', () => {
+   it('does not restore an active list (stale after a completed turn)', () => {
+     expect(todosForHydration([todo('a', 'completed'), todo('b', 'in_progress')])).toBeNull()
+diff --git a/apps/desktop/src/store/todos.ts b/apps/desktop/src/store/todos.ts
+index efbd4080a8..0ad2ebe17f 100644
+--- a/apps/desktop/src/store/todos.ts
++++ b/apps/desktop/src/store/todos.ts
+@@ -23,8 +23,24 @@ export const $retainedTodosBySession = atom<Record<string, TodoItem[]>>({})
+ 
+ // LOCAL PATCH (S46): how the last turn ended for a session whose list was still open, so
+ // the progress bar can turn red ("Stopped" / "Failed"). Cleared by the next authoritative todo write.
+-export type TodoOutcome = 'failed' | 'stopped'
++// LOCAL PATCH (S53): 'waiting' = the turn ended with steps still open (almost always a
++// question to the user), so the bar stays, yellow, instead of being dropped.
++export type TodoOutcome = 'failed' | 'stopped' | 'waiting'
+ export const $todoOutcomeBySession = atom<Record<string, TodoOutcome>>({})
++/** LOCAL PATCH S53: the session's list was written during its latest turn (label "Tasks" rather than
++ *  "Previous tasks"). Set by live writes, cleared when a new turn starts or a list is only hydrated. */
++export const $todoThisTurnBySession = atom<Record<string, true>>({})
++
++function setThisTurn(sid: string, on: boolean) {
++  const current = $todoThisTurnBySession.get()
++
++  if (on && !current[sid]) {
++    $todoThisTurnBySession.set({ ...current, [sid]: true })
++  } else if (!on && Object.hasOwn(current, sid)) {
++    const { [sid]: _drop, ...rest } = current
++    $todoThisTurnBySession.set(rest)
++  }
++}
+ 
+ export function setTodoOutcome(sid: string, outcome: null | TodoOutcome) {
+   if (!sid) {
+@@ -72,6 +88,47 @@ export function stopSessionTodos(sid: string) {
+   }
+ }
+ 
++/** LOCAL PATCH S53: a new turn started (message.start with no live turn). The last turn's list stops
++ *  being the live one, so the stack shows "Planning…" until this turn writes its own list. The list is
++ *  kept as the reviewable snapshot and comes back if the turn ends without writing a new one. */
++export function startTurnTodos(sid: string) {
++  if (!sid) {
++    return
++  }
++
++  const live = getSessionTodos($todosBySession.get(), sid)
++
++  if (live) {
++    retainSessionTodos(sid, [...live])
++  }
++
++  dropSessionTodos(sid, false)
++  setThisTurn(sid, false)
++
++  if ($todoOutcomeBySession.get()[sid] === 'waiting') {
++    setTodoOutcome(sid, null)
++  }
++}
++
++/** LOCAL PATCH S53: the turn ended normally. A list with steps still open turns yellow ("Waiting on
++ *  you") unless it is already marked stopped/failed; a finished list clears any outcome. */
++export function endTurnTodos(sid: string) {
++  if (!sid) {
++    return
++  }
++
++  const todos = getSessionTodos($todosBySession.get(), sid) ?? $retainedTodosBySession.get()[sid]
++  const outcome = $todoOutcomeBySession.get()[sid]
++
++  if (todos && todoListActive(todos)) {
++    if (outcome !== 'failed' && outcome !== 'stopped') {
++      setTodoOutcome(sid, 'waiting')
++    }
++  } else {
++    setTodoOutcome(sid, null)
++  }
++}
++
+ export const todoListActive = (todos: readonly TodoItem[]) =>
+   todos.some(t => t.status === 'pending' || t.status === 'in_progress')
+ 
+@@ -160,7 +217,13 @@ function retainSessionTodos(sid: string, todos: TodoItem[]) {
+   }
+ }
+ 
+-export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null | number) {
++export function setSessionTodos(
++  sid: string,
++  todos: TodoItem[],
++  revision?: null | number,
++  // LOCAL PATCH S53: true when the list is restored from stored history (not written this turn).
++  hydrated = false
++) {
+   if (!sid) {
+     return
+   }
+@@ -178,8 +241,12 @@ export function setSessionTodos(sid: string, todos: TodoItem[], revision?: null
+ 
+   clearTimers.cancel(sid)
+   $todosBySession.set({ ...$todosBySession.get(), [sid]: todos })
++  setThisTurn(sid, !hydrated)
+ 
+-  if (!todoListActive(todos)) {
++  // LOCAL PATCH S53: a list finished during the turn stays on screen, green, until the next turn starts
++  // (startTurnTodos). Only a finished list restored from history keeps the short linger, so reopening
++  // an old chat shows it as "Previous tasks" rather than a live group.
++  if (hydrated && !todoListActive(todos)) {
+     clearTimers.schedule(sid, FINISHED_LINGER_MS, () => dropSessionTodos(sid, false))
+   }
+ }
+@@ -260,7 +327,7 @@ export function restoreSessionTodosFromSnapshot(sid: string, snapshot: unknown,
+   const visible = running ? todos : todosForHydration(todos)
+ 
+   if (visible !== null) {
+-    setSessionTodos(sid, visible, revision)
++    setSessionTodos(sid, visible, revision, !running)
+   } else if (acceptRevision(sid, revision)) {
+     if (revision != null) {
+       retainSessionTodos(sid, todos)

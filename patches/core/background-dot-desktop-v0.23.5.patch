@@ -1,0 +1,45 @@
+diff --git a/apps/desktop/src/app/chat/session-status-dot.test.ts b/apps/desktop/src/app/chat/session-status-dot.test.ts
+new file mode 100644
+index 0000000000..3a9310100a
+--- /dev/null
++++ b/apps/desktop/src/app/chat/session-status-dot.test.ts
+@@ -0,0 +1,18 @@
++// LOCAL PATCH (S72): background work in the session list = a solid violet dot.
++import { describe, expect, it } from 'vitest'
++
++import { sessionDotClassName } from './session-status-dot'
++
++describe('session status dot colours', () => {
++  it('shows background work as a solid violet dot, not a hollow ring', () => {
++    const cls = sessionDotClassName('background')
++    expect(cls).toContain('bg-violet-400')
++    expect(cls).not.toContain('border')
++  })
++
++  it('keeps amber for waiting on you and distinct from background', () => {
++    expect(sessionDotClassName('needs-input')).toContain('bg-amber-500')
++    expect(sessionDotClassName('needs-input')).not.toBe(sessionDotClassName('background'))
++    expect(sessionDotClassName('draft')).not.toBe(sessionDotClassName('background'))
++  })
++})
+diff --git a/apps/desktop/src/app/chat/session-status-dot.tsx b/apps/desktop/src/app/chat/session-status-dot.tsx
+index 3e278556b1..f91d2a6d86 100644
+--- a/apps/desktop/src/app/chat/session-status-dot.tsx
++++ b/apps/desktop/src/app/chat/session-status-dot.tsx
+@@ -50,12 +50,12 @@ const DOT_VARIANTS: Record<SessionDotState, DotVariant> = {
+     role: 'status',
+     title: r => r.sessionRunning
+   },
+-  // Hollow muted — a terminal(background=true) process outlived the turn. An
+-  // outline reads as "still open" without claiming the model is working; a
+-  // filled grey dot read as finished, the opposite of what this means.
++  // LOCAL PATCH (S72): solid violet — a background process or async subagent outlived the
++  // turn and is still working. Same violet as the task bar's "In background" (S68); upstream drew a
++  // hollow grey ring, which the maintainer couldn't tell apart from a draft.
+   background: {
+     ariaLabel: r => r.backgroundRunning,
+-    className: `${DOT_BASE} border border-(--ui-text-tertiary)`,
++    className: `${DOT_BASE} bg-violet-400`,
+     role: 'status',
+     title: r => r.backgroundRunning
+   },

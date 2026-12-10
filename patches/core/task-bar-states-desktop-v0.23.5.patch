@@ -1,0 +1,861 @@
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/index.tsx b/apps/desktop/src/app/chat/composer/status-stack/index.tsx
+index 1a47669c35..c013056413 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/index.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/index.tsx
+@@ -24,6 +24,7 @@ import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
+ import { cn } from '@/lib/utils'
+ import { $billingBlock } from '@/store/billing-block'
+ import {
++  $backgroundRunningSessionIds,
+   $statusItemsBySession,
+   type ComposerStatusItem,
+   dismissBackgroundProcess,
+@@ -36,9 +37,17 @@ import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/f
+ import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
+ import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
+ import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
++import { $delegatingSessionIds } from '@/store/session-dot-state'
++import { $attentionSessionIds } from '@/store/session-states'
+ import { $sharedMetricsConsent, sharedMetricsOfferPending } from '@/store/shared-metrics'
+ import { $threadScrolledUpBySession } from '@/store/thread-scroll'
+-import { $retainedTodosBySession, $todoOutcomeBySession, $todosBySession, $todoThisTurnBySession } from '@/store/todos'
++import {
++  $retainedTodosBySession,
++  $todoOutcomeBySession,
++  $todoOutcomeSinceBySession,
++  $todosBySession,
++  $todoThisTurnBySession
++} from '@/store/todos'
+ import { openSessionInNewWindow } from '@/store/windows'
+ 
+ import { PreviewStatusRow } from './preview-row'
+@@ -139,6 +148,20 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+   // LOCAL PATCH S46: the live list itself (weights) and how the last turn ended, for the progress bar.
+   const liveTodos = useSessionSlice($todosBySession, sessionId)
+   const todoOutcome = useSessionValue($todoOutcomeBySession, sessionId)
++  // LOCAL PATCH S68: the session's own state (sidebar dot inputs, keyed by stored id + aliases): a
++  // blocking prompt turns the bar "Waiting on you"; background processes / async subagents still
++  // running turn an open list "In background". The outcome's start time drives the tag's age.
++  const todoOutcomeSince = useSessionValue($todoOutcomeSinceBySession, sessionId)
++  const signalKey = storedSessionId ?? sessionId ?? ''
++  const todoBlocking = useStoreSelector($attentionSessionIds, ids => Boolean(signalKey) && ids.includes(signalKey))
++
++  const todoBackground = useStoreSelector(
++    $backgroundRunningSessionIds,
++    ids => Boolean(signalKey) && ids.includes(signalKey)
++  )
++
++  const todoDelegating = useStoreSelector($delegatingSessionIds, ids => Boolean(signalKey) && ids.includes(signalKey))
++  const todoSignals = { background: todoBackground || todoDelegating, blocking: todoBlocking }
+   const busy = useStore(useSessionView().$busy)
+   // LOCAL PATCH S53: "Planning…" row timing, and whether the retained list belongs to the latest turn.
+   const turnStartedAt = useStore(useSessionView().$turnStartedAt)
+@@ -286,7 +309,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+     }
+ 
+     // LOCAL PATCH S46: weighted progress (% right, bar under the header, yellow while waiting on you).
+-    const liveTone = group.type === 'todo' ? todoProgressTone(liveTodos, null, true) : null
++    const liveTone = group.type === 'todo' ? todoProgressTone(liveTodos, null, true, todoSignals) : null
+     const liveBar = liveTone ? <TodoProgressBar todos={liveTodos} tone={liveTone} /> : null
+ 
+     sections.push({
+@@ -380,7 +403,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+   if (!busy && retainedTodos.length > 0 && !groups.some(group => group.type === 'todo')) {
+     const done = retainedTodos.filter(todo => todo.status === 'completed').length
+     // LOCAL PATCH S46: red Stopped/Failed, yellow Waiting on you, green when finished.
+-    const tone = todoProgressTone(retainedTodos, todoOutcome, false)
++    const tone = todoProgressTone(retainedTodos, todoOutcome, false, todoSignals)
+     const toneForRow = rowTone(tone)
+     const bar = <TodoProgressBar todos={retainedTodos} tone={tone} />
+     sections.push({
+@@ -389,7 +412,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
+         <StatusSection
+           accessory={
+             <>
+-              <TodoProgressTag tone={tone} />
++              <TodoProgressTag since={todoOutcomeSince} tone={tone} />
+               <TodoProgressPercent todos={retainedTodos} tone={tone} />
+             </>
+           }
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx b/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx
+index c29693b313..f881da3a17 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/status-row.tsx
+@@ -48,11 +48,22 @@ function leadingGlyph(item: ComposerStatusItem, s: Translations['statusStack'],
+     item.todoTone &&
+     (item.todoStatus === 'in_progress' || (item.todoTone === 'failed' && item.todoStatus !== 'cancelled'))
+   ) {
+-    return item.todoTone === 'waiting' ? (
+-      <Codicon className="text-yellow-400" name="debug-pause" size="0.8rem" />
+-    ) : (
+-      <Codicon className="text-red-500" name="close" size="0.8rem" />
+-    )
++    // LOCAL PATCH S68: amber ‖ waiting on you, slate ■ paused, violet spinner in background.
++    if (item.todoTone === 'waiting') {
++      return <Codicon className="text-amber-500" name="debug-pause" size="0.8rem" />
++    }
++
++    if (item.todoTone === 'paused') {
++      return <Codicon className="text-slate-400" name="debug-stop" size="0.8rem" />
++    }
++
++    if (item.todoTone === 'background') {
++      return (
++        <GlyphSpinner ariaLabel={s.running} className="text-[0.85rem] leading-none text-violet-400" spinner="braille" />
++      )
++    }
++
++    return <Codicon className="text-red-500" name="close" size="0.8rem" />
+   }
+ 
+   if (item.todoStatus === 'pending' || (historical && item.todoStatus === 'in_progress')) {
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
+index 1c58b4382c..861419ff0b 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.test.tsx
+@@ -1,9 +1,11 @@
+ // LOCAL PATCH (S46): weighted task progress bar, red Stopped/Failed, yellow Waiting on you.
++// LOCAL PATCH (S68): amber Waiting on you (flag or blocking prompt), slate Paused, violet In background.
+ import { act, cleanup, render, screen } from '@testing-library/react'
+ import { MemoryRouter } from 'react-router'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
+ 
+ import { mergeTodoItems, parseTodoPatch, parseTodos, type TodoItem, todoPercent } from '@/lib/todos'
++import { $backgroundStatusBySession, type ComposerStatusItem } from '@/store/composer-status'
+ import { $busy } from '@/store/session'
+ import {
+   $retainedTodosBySession,
+@@ -20,7 +22,7 @@ import {
+   stopSessionTodos
+ } from '@/store/todos'
+ 
+-import { todoCurrentStep, TodoProgressBar, todoProgressTone } from './todo-progress'
++import { formatTodoAge, todoCurrentStep, TodoProgressBar, todoProgressTone } from './todo-progress'
+ 
+ import { ComposerStatusStack } from './index'
+ 
+@@ -44,6 +46,7 @@ afterEach(() => {
+   $todosBySession.set({})
+   $retainedTodosBySession.set({})
+   $todoOutcomeBySession.set({})
++  $backgroundStatusBySession.set({})
+   $busy.set(false)
+ })
+ 
+@@ -98,6 +101,27 @@ describe('tone', () => {
+     expect(todoProgressTone(job(8, -1), 'stopped', false)).toBe('done')
+     expect(todoProgressTone(job(2, 2), null, false)).toBe('idle')
+   })
++
++  it('S68: paused, in background, and waiting only from the flag or a blocking prompt', () => {
++    // a reply that ended with steps open is Paused, not Waiting on you
++    expect(todoProgressTone(job(2, 2), 'paused', false)).toBe('paused')
++    // ... unless the session's background work still runs
++    expect(todoProgressTone(job(2, 2), 'paused', false, { background: true })).toBe('background')
++    // a blocking prompt turns it yellow, live or after the reply, flag or not
++    expect(todoProgressTone(job(2, 2), null, true, { blocking: true })).toBe('waiting')
++    expect(todoProgressTone(job(2, 2), 'paused', false, { background: true, blocking: true })).toBe('waiting')
++    // a running reply wins over background; red and green win over everything
++    expect(todoProgressTone(job(2, 2), null, true, { background: true })).toBe('running')
++    expect(todoProgressTone(job(2, 2), 'stopped', false, { blocking: true })).toBe('stopped')
++    expect(todoProgressTone(job(8, -1), 'paused', false, { blocking: true })).toBe('done')
++  })
++
++  it('S68: the tag age is coarse', () => {
++    expect(formatTodoAge(20_000)).toBe('<1m')
++    expect(formatTodoAge(12 * 60_000)).toBe('12m')
++    expect(formatTodoAge(3 * 3_600_000 + 59 * 60_000)).toBe('3h')
++    expect(formatTodoAge(50 * 3_600_000)).toBe('2d')
++  })
+ })
+ 
+ describe('store', () => {
+@@ -140,24 +164,43 @@ describe('segment colours (LOCAL PATCH S53)', () => {
+ 
+   const fillOf = (seg: HTMLElement) => seg.querySelector('[data-slot="todo-progress-fill"]')?.className ?? ''
+ 
+-  it('waiting: done steps keep the normal colour, only the waiting step is yellow, pending grey', () => {
++  it('waiting: done steps keep the normal colour, only the waiting step is amber, pending grey', () => {
+     const { container } = render(<TodoProgressBar todos={three('in_progress', { waiting: true })} tone="waiting" />)
+     const [one, two, three_] = segs(container)
+ 
+     expect(fillOf(one)).toContain('bg-primary')
+-    expect(fillOf(one)).not.toContain('yellow')
+-    expect(two.className).toContain('ring-yellow-400')
++    expect(fillOf(one)).not.toContain('amber')
++    expect(two.className).toContain('ring-amber-500')
+     expect(two.dataset.waiting).toBe('true')
+     expect(three_.className).toContain('bg-muted-foreground/25')
+   })
+ 
+-  it('waiting at turn end with no step in progress: the first pending step is the yellow one', () => {
++  it('waiting at turn end with no step in progress: the first pending step is the amber one', () => {
+     const { container } = render(<TodoProgressBar todos={three('pending')} tone="waiting" />)
+     const [one, two, three_] = segs(container)
+ 
+     expect(fillOf(one)).toContain('bg-primary')
+-    expect(two.className).toContain('ring-yellow-400')
+-    expect(three_.className).not.toContain('yellow')
++    expect(two.className).toContain('ring-amber-500')
++    expect(three_.className).not.toContain('amber')
++  })
++
++  it('S68: paused outlines the step in slate; in background gives it violet moving stripes', () => {
++    const paused = render(<TodoProgressBar todos={three('in_progress')} tone="paused" />)
++    const [p1, p2, p3] = segs(paused.container)
++    expect(fillOf(p1)).toContain('bg-primary')
++    expect(p2.className).toContain('ring-slate-400')
++    expect(p2.className).not.toContain('todo-progress-stripes')
++    expect(p2.dataset.held).toBe('paused')
++    expect(p2.dataset.waiting).toBeUndefined()
++    expect(p3.className).toContain('bg-muted-foreground/25')
++    paused.unmount()
++
++    const bg = render(<TodoProgressBar todos={three('in_progress')} tone="background" />)
++    const [b1, b2] = segs(bg.container)
++    expect(fillOf(b1)).toContain('bg-primary')
++    expect(b2.className).toContain('todo-progress-stripes')
++    expect(b2.className).toContain('text-violet-400')
++    expect(b2.className).not.toContain('text-primary')
+   })
+ 
+   it('stopped or failed: every segment is red', () => {
+@@ -234,7 +277,7 @@ describe('step name in the header (LOCAL PATCH S53)', () => {
+ 
+     expect(container.querySelector('[data-slot="todo-current-step"]')?.textContent).toBe(' · Rebuild Desktop app')
+     const tag = container.querySelector('[data-slot="todo-progress-tag"]')
+-    expect(tag?.textContent).toBe('Waiting on you')
++    expect(tag?.textContent).toBe('Paused · <1m') // S68: open steps at turn end = Paused, with its age
+     expect(tag?.nextElementSibling?.getAttribute('data-slot')).toBe('todo-progress-percent')
+   })
+ 
+@@ -286,18 +329,39 @@ describe('sticky bar (LOCAL PATCH S53)', () => {
+     expect(container.querySelector('[data-slot="todo-progress-bar"]')?.getAttribute('data-tone')).toBe('done')
+   })
+ 
+-  it('a turn that ends with open steps keeps the bar, yellow, labelled as this turn\'s tasks', () => {
++  it('a turn that ends with open steps keeps the bar, Paused in slate (S68), labelled as this turn\'s tasks', () => {
+     setSessionTodos('owner', job(2, 2), 1)
+     act(() => {
+       // the turn-end path in message-stream.ts: outcome first, then the open list leaves the live feed
+       endTurnTodos('owner')
+       clearActiveSessionTodos('owner')
+     })
+-    render(stack())
++    const { container } = render(stack())
+ 
+-    expect(screen.getByText('Waiting on you')).toBeTruthy()
++    expect(screen.queryByText(/Waiting on you/)).toBeNull()
++    expect(container.querySelector('[data-slot="todo-progress-tag"]')?.textContent).toMatch(/^Paused · /)
+     expect(screen.getByText(/^Tasks 2\/8/)).toBeTruthy()
+-    expect(screen.getByText('79%').className).toContain('text-yellow-400')
++    expect(screen.getByText('79%').className).toContain('text-slate-400')
++  })
++
++  it('S68: the same turn end shows "In background" in violet while a background process runs', () => {
++    setSessionTodos('owner', job(2, 2), 1)
++    act(() => {
++      endTurnTodos('owner')
++      clearActiveSessionTodos('owner')
++    })
++
++    const proc = { id: 'proc_1', state: 'running', title: 'sleep 60', type: 'background' } as ComposerStatusItem
++
++    $backgroundStatusBySession.set({ owner: [proc] })
++    const { container } = render(stack())
++
++    expect(container.querySelector('[data-slot="todo-progress-tag"]')?.textContent).toMatch(/^In background · /)
++    expect(screen.getByText('79%').className).toContain('text-violet-400')
++    expect(container.querySelector('[data-slot="todo-progress-bar"]')?.getAttribute('data-tone')).toBe('background')
++
++    act(() => $backgroundStatusBySession.set({}))
++    expect(container.querySelector('[data-slot="todo-progress-tag"]')?.textContent).toMatch(/^Paused · /)
+   })
+ })
+ 
+@@ -367,13 +431,13 @@ describe('status stack', () => {
+     }
+   })
+ 
+-  it('turns yellow with "Waiting on you" when the step waits on the user', () => {
++  it('turns amber with "Waiting on you" when the step waits on the user', () => {
+     const todos = job(2, 2)
+     todos[2].waiting = true
+     restoreSessionTodosFromSnapshot('owner', { revision: 3, todos }, false)
+     render(stack())
+ 
+     expect(screen.getByText('Waiting on you')).toBeTruthy()
+-    expect(screen.getByText('79%').className).toContain('text-yellow-400')
++    expect(screen.getByText('79%').className).toContain('text-amber-500')
+   })
+ })
+diff --git a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
+index 039a816aec..4a22b87bac 100644
+--- a/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
++++ b/apps/desktop/src/app/chat/composer/status-stack/todo-progress.tsx
+@@ -5,62 +5,133 @@
+ // LOCAL PATCH (S48): the running step's stripes scroll left to right, a finished step's
+ // segment fills left to right over 1 s and the % counts up over the same second (CSS in
+ // components/chat/status-stack.css; paused with the window hidden, off with Reduce Motion).
++// LOCAL PATCH (S68): "Waiting on you" (amber, the sidebar dot's colour) only when a step is
++// flagged waiting or a prompt card blocks the turn; a reply that ended with steps open is "Paused"
++// (slate), or "In background" (violet moving stripes) while the session's background processes or
++// subagents still run. The tag shows how long the state has lasted ("Paused · 2h").
+ import { useCallback, useEffect, useRef, useState } from 'react'
+ 
++import { useViewedInterval } from '@/hooks/use-viewed-interval'
+ import { type TodoItem, todoPercent, todoTree, todoWeight } from '@/lib/todos'
+ import { cn } from '@/lib/utils'
+ import type { TodoOutcome } from '@/store/todos'
+ 
+-export type TodoTone = 'done' | 'failed' | 'idle' | 'running' | 'stopped' | 'waiting'
++export type TodoTone = 'background' | 'done' | 'failed' | 'idle' | 'paused' | 'running' | 'stopped' | 'waiting'
++
++/** LOCAL PATCH S68: what the session is doing besides the list (from the sidebar's session state). */
++export interface TodoSessionSignals {
++  /** Background processes or async subagents of this session are still running. */
++  background?: boolean
++  /** A prompt card (question, approval, password) is blocking the turn. */
++  blocking?: boolean
++}
+ 
+ const isOpen = (t: TodoItem) => t.status === 'pending' || t.status === 'in_progress'
+ 
+-export function todoProgressTone(todos: readonly TodoItem[], outcome: null | TodoOutcome | undefined, live: boolean): TodoTone {
++export function todoProgressTone(
++  todos: readonly TodoItem[],
++  outcome: null | TodoOutcome | undefined,
++  live: boolean,
++  signals: TodoSessionSignals = {}
++): TodoTone {
+   const counted = todos.filter(t => t.status !== 'cancelled')
+ 
+   if (counted.length > 0 && !counted.some(isOpen)) {
+     return 'done'
+   }
+ 
+-  if (outcome) {
++  if (outcome === 'failed' || outcome === 'stopped') {
+     return outcome
+   }
+ 
+-  if (todos.some(t => t.status === 'in_progress' && t.waiting)) {
++  if (signals.blocking || todos.some(t => t.status === 'in_progress' && t.waiting)) {
+     return 'waiting'
+   }
+ 
+-  return live ? 'running' : 'idle'
++  if (live) {
++    return 'running'
++  }
++
++  if (signals.background) {
++    return 'background'
++  }
++
++  return outcome === 'paused' ? 'paused' : 'idle'
+ }
+ 
+-/** The tone an in_progress row's glyph takes (red ✕ / yellow ‖), if any. */
+-export const rowTone = (tone: TodoTone): 'failed' | 'stopped' | 'waiting' | undefined =>
+-  tone === 'failed' || tone === 'stopped' || tone === 'waiting' ? tone : undefined
++type RowTone = 'background' | 'failed' | 'paused' | 'stopped' | 'waiting'
++
++/** The tone an in_progress row's glyph takes (red ✕, amber ‖, slate ■, violet spinner), if any. */
++export const rowTone = (tone: TodoTone): RowTone | undefined =>
++  tone === 'failed' || tone === 'stopped' || tone === 'waiting' || tone === 'paused' || tone === 'background'
++    ? tone
++    : undefined
+ 
+-const TAGS: Partial<Record<TodoTone, string>> = { failed: 'Failed', stopped: 'Stopped', waiting: 'Waiting on you' }
++const TAGS: Partial<Record<TodoTone, string>> = {
++  background: 'In background',
++  failed: 'Failed',
++  paused: 'Paused',
++  stopped: 'Stopped',
++  waiting: 'Waiting on you'
++}
++
++const TAG_CLASS: Partial<Record<TodoTone, string>> = {
++  background: 'bg-violet-400/15 text-violet-400',
++  failed: 'bg-red-500/15 text-red-500',
++  paused: 'bg-slate-400/15 text-slate-400',
++  stopped: 'bg-red-500/15 text-red-500',
++  waiting: 'bg-amber-500/15 text-amber-500'
++}
+ 
+ const FILL: Record<TodoTone, string> = {
++  background: 'bg-violet-400',
+   done: 'bg-emerald-500',
+   failed: 'bg-red-500',
+   idle: 'bg-primary/60',
++  paused: 'bg-slate-400',
+   running: 'bg-primary',
+   stopped: 'bg-red-500',
+-  waiting: 'bg-yellow-400'
++  waiting: 'bg-amber-500'
+ }
+ 
+ const TEXT: Record<TodoTone, string> = {
++  background: 'text-violet-400',
+   done: 'text-emerald-500',
+   failed: 'text-red-500',
+   idle: 'text-foreground/80',
++  paused: 'text-slate-400',
+   running: 'text-foreground/90',
+   stopped: 'text-red-500',
+-  waiting: 'text-yellow-400'
++  waiting: 'text-amber-500'
+ }
+ 
+ const HALT: Partial<Record<TodoTone, string>> = {
++  // S68: the step it works on in the background keeps the S48 moving stripes, in violet.
++  background: 'todo-progress-stripes text-violet-400',
+   failed: 'bg-red-500/30 ring-1 ring-inset ring-red-500',
++  paused: 'bg-slate-400/25 ring-1 ring-inset ring-slate-400',
+   stopped: 'bg-red-500/30 ring-1 ring-inset ring-red-500',
+-  waiting: 'bg-yellow-400/25 ring-1 ring-inset ring-yellow-400'
++  waiting: 'bg-amber-500/25 ring-1 ring-inset ring-amber-500'
++}
++
++/** Tones that mark one step (the in_progress one, else the first pending): waiting, paused, background. */
++const HELD: ReadonlySet<TodoTone> = new Set(['background', 'paused', 'waiting'])
++
++/** LOCAL PATCH S68: coarse age for the tag: "<1m", "12m", "3h", "2d". */
++export function formatTodoAge(ms: number): string {
++  const minutes = Math.floor(Math.max(0, ms) / 60_000)
++
++  if (minutes < 1) {
++    return '<1m'
++  }
++
++  if (minutes < 60) {
++    return `${minutes}m`
++  }
++
++  const hours = Math.floor(minutes / 60)
++
++  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`
+ }
+ 
+ /** Finish fill and % count-up duration (S48). */
+@@ -147,18 +218,30 @@ export function TodoCurrentStep({ todos, tone }: { todos: readonly TodoItem[]; t
+   ) : null
+ }
+ 
+-export function TodoProgressTag({ tone }: { tone: TodoTone }) {
++function TodoAge({ since }: { since: number }) {
++  const [now, setNow] = useState(() => Date.now())
++
++  useViewedInterval(() => setNow(Date.now()), 30_000, true)
++
++  return (
++    <span data-slot="todo-progress-age">
++      {' · '}
++      {formatTodoAge(now - since)}
++    </span>
++  )
++}
++
++/** S68: `since` (ms) adds the age after the label for waiting / paused / background. */
++export function TodoProgressTag({ since, tone }: { since?: null | number; tone: TodoTone }) {
+   const tag = TAGS[tone]
+ 
+   return tag ? (
+     <span
+-      className={cn(
+-        'ml-1.5 rounded-full px-1.5 text-[0.68rem] font-semibold',
+-        tone === 'waiting' ? 'bg-yellow-400/15 text-yellow-400' : 'bg-red-500/15 text-red-500'
+-      )}
++      className={cn('ml-1.5 rounded-full px-1.5 text-[0.68rem] font-semibold whitespace-nowrap', TAG_CLASS[tone])}
+       data-slot="todo-progress-tag"
+     >
+       {tag}
++      {since && HELD.has(tone) ? <TodoAge since={since} /> : null}
+     </span>
+   ) : null
+ }
+@@ -202,13 +285,13 @@ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; t
+   // list is all green. Waiting tints just the step it waits on (the in_progress one, or the first
+   // pending one when the reply ended with no step in progress); finished steps keep the normal colour.
+   // A step marked `error` is red on its own segment.
++  // LOCAL PATCH S68: paused (slate outline) and background (violet stripes) mark that step the same way.
+   const listRed = tone === 'failed' || tone === 'stopped'
+   const fill = listRed || tone === 'done' || tone === 'idle' ? FILL[tone] : FILL.running
+ 
+-  const waitingId =
+-    tone === 'waiting'
+-      ? (items.find(item => item.status === 'in_progress') ?? items.find(item => item.status === 'pending'))?.id
+-      : undefined
++  const waitingId = HELD.has(tone)
++    ? (items.find(item => item.status === 'in_progress') ?? items.find(item => item.status === 'pending'))?.id
++    : undefined
+ 
+   return (
+     <div aria-hidden className="mx-2.5 mb-1.5 mt-0.5 flex h-1 gap-0.5" data-slot="todo-progress-bar" data-tone={tone}>
+@@ -217,7 +300,7 @@ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; t
+ 
+         const halt =
+           item.id === waitingId
+-            ? HALT.waiting
++            ? HALT[tone]
+             : item.status === 'in_progress'
+               ? listRed
+                 ? HALT[tone]
+@@ -237,8 +320,9 @@ export function TodoProgressBar({ todos, tone }: { todos: readonly TodoItem[]; t
+               halt ?? (item.status === 'in_progress' ? 'todo-progress-stripes text-primary' : 'bg-muted-foreground/25')
+             )}
+             data-error={errorSegment ? 'true' : undefined}
++            data-held={item.id === waitingId ? tone : undefined}
+             data-status={item.status}
+-            data-waiting={item.id === waitingId ? 'true' : undefined}
++            data-waiting={item.id === waitingId && tone === 'waiting' ? 'true' : undefined}
+             key={item.id}
+             style={{ flexBasis: 0, flexGrow: todoWeight(item) }}
+           >
+diff --git a/apps/desktop/src/i18n/en.ts b/apps/desktop/src/i18n/en.ts
+index 9e9aded20a..9572875a0d 100644
+--- a/apps/desktop/src/i18n/en.ts
++++ b/apps/desktop/src/i18n/en.ts
+@@ -2882,8 +2882,9 @@ export const en: Translations = {
+     },
+     status: {
+       unread: (count: number) => (count === 1 ? '1 unread session' : `${count} unread sessions`),
++      // LOCAL PATCH (S68): one wording for "needs you" across the dot, filter and task bar.
+       needsInput: (count: number) =>
+-        count === 1 ? '1 session needs your answer' : `${count} sessions need your answer`,
++        count === 1 ? '1 session waiting on you' : `${count} sessions waiting on you`,
+       working: (count: number) => (count === 1 ? '1 session running' : `${count} sessions running`)
+     },
+     remoteOverride: {
+@@ -3228,7 +3229,7 @@ export const en: Translations = {
+       manual: 'Manual',
+       preview: 'Preview',
+       pr: 'PR',
+-      needsInput: 'Needs input',
++      needsInput: 'Waiting on you', // LOCAL PATCH S68
+       working: 'Working',
+       unread: 'Unread',
+       draft: 'Draft',
+@@ -3317,8 +3318,8 @@ export const en: Translations = {
+       copyIdFailed: 'Could not copy session ID',
+       sessionActions: 'Session actions',
+       sessionRunning: 'Session running',
+-      needsInput: 'Needs your input',
+-      waitingForAnswer: 'Waiting for your answer',
++      needsInput: 'Waiting on you', // LOCAL PATCH S68
++      waitingForAnswer: 'Waiting on you', // LOCAL PATCH S68
+       finishedUnread: 'Finished — unread',
+       backgroundRunning: 'Background task running',
+       draftSession: 'Draft — nothing sent yet',
+diff --git a/apps/desktop/src/store/composer-status.ts b/apps/desktop/src/store/composer-status.ts
+index 365f78e55d..9911ccdc19 100644
+--- a/apps/desktop/src/store/composer-status.ts
++++ b/apps/desktop/src/store/composer-status.ts
+@@ -47,7 +47,7 @@ export interface ComposerStatusItem {
+   /** todo: the full four-state status driving the row's checkmark glyph. */
+   todoStatus?: TodoStatus
+   /** todo (LOCAL PATCH S46): the in_progress step is stopped/failed (red ✕) or waiting on the user (yellow ‖). */
+-  todoTone?: 'failed' | 'stopped' | 'waiting'
++  todoTone?: 'background' | 'failed' | 'paused' | 'stopped' | 'waiting' // LOCAL PATCH S68: + paused, background
+   type: StatusItemType
+ }
+ 
+diff --git a/apps/desktop/src/store/session-dot-state.test.ts b/apps/desktop/src/store/session-dot-state.test.ts
+index 54ddb323e8..376ac5ea62 100644
+--- a/apps/desktop/src/store/session-dot-state.test.ts
++++ b/apps/desktop/src/store/session-dot-state.test.ts
+@@ -24,6 +24,7 @@ import {
+ import { clearAllSessionStates, publishSessionState } from './session-states'
+ import { $unreadWriteGuard } from './session-unread-remote'
+ import { $subagentsBySession, type SubagentProgress } from './subagents'
++import { clearSessionTodos, endTurnTodos, setSessionTodos } from './todos'
+ 
+ describe('showsRunningArc', () => {
+   it('keeps the arc when an authoritative turn goes quiet', () => {
+@@ -242,3 +243,34 @@ describe('$unreadSessionCount (titlebar badge)', () => {
+     expect($sessionDotStateById.get()['cron-1']).not.toBe('unread')
+   })
+ })
++
++// LOCAL PATCH (S68): a reply that ended with a step flagged waiting reads "Waiting on you"
++// (the amber needs-input dot), like a blocking prompt; a running turn still reads working.
++describe('task list flagged waiting (LOCAL PATCH S68)', () => {
++  afterEach(() => {
++    clearSessionTodos('rt1')
++    clearAllSessionStates()
++    $sessions.set([])
++  })
++
++  it('claims needs-input after the turn, and yields to working while a turn runs', () => {
++    setSessions([storedRow('s1', { unread: true })])
++    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: false })
++    setSessionTodos('rt1', [{ content: 'ask', id: '1', status: 'in_progress', waiting: true }], 1)
++    endTurnTodos('rt1')
++
++    expect($sessionDotStateById.get()['s1']).toBe('needs-input')
++
++    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
++    expect($sessionDotStateById.get()['s1']).toBe('working')
++  })
++
++  it('leaves an open but unflagged list alone (Paused is not waiting on you)', () => {
++    setSessions([storedRow('s1', { unread: true })])
++    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: false })
++    setSessionTodos('rt1', [{ content: 'later', id: '1', status: 'in_progress' }], 1)
++    endTurnTodos('rt1')
++
++    expect($sessionDotStateById.get()['s1']).toBe('unread')
++  })
++})
+diff --git a/apps/desktop/src/store/session-dot-state.ts b/apps/desktop/src/store/session-dot-state.ts
+index 594c003f07..a9c002a1da 100644
+--- a/apps/desktop/src/store/session-dot-state.ts
++++ b/apps/desktop/src/store/session-dot-state.ts
+@@ -40,6 +40,7 @@ import {
+ } from './session-states'
+ import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from './session-unread-remote'
+ import { $subagentsBySession, activeSubagentCount } from './subagents'
++import { $todoWaitingSessionIds } from './todos'
+ 
+ // Sessions parked in async delegation: the parent turn has ended (busy=false —
+ // delegate_task(background=true) returns its handle the moment the children
+@@ -130,7 +131,9 @@ export const $sessionDotStateById = computed(
+     $messagingSessions,
+     $cronSessions,
+     $unreadWriteGuard,
+-    $pausedQueueSessionIds
++    $pausedQueueSessionIds,
++    // LOCAL PATCH (S68): a kept task list flagged waiting = amber, like a blocking prompt.
++    $todoWaitingSessionIds
+   ],
+   (
+     attention,
+@@ -144,7 +147,8 @@ export const $sessionDotStateById = computed(
+     messaging,
+     cron,
+     unreadWriteGuard,
+-    paused
++    paused,
++    todoWaiting
+   ) => {
+     const next: Record<string, SessionDotState> = {}
+ 
+@@ -201,6 +205,9 @@ export const $sessionDotStateById = computed(
+     // A queue paused behind a turn lost in a restart waits on the user's Discard, and a turn that
+     // never finished must not read as finished-unread. A turn actually running speaks over it.
+     claim(paused, 'needs-input')
++    // LOCAL PATCH S68: the agent ended its reply flagging a step as waiting on the user (a question in
++    // plain text, not a prompt card). Louder than unread/background; a live turn still reads working.
++    claim(todoWaiting, 'needs-input')
+     claim(working, 'working')
+ 
+     // Stalled REFINES working rather than rivalling it — the turn is still
+diff --git a/apps/desktop/src/store/todos.test.ts b/apps/desktop/src/store/todos.test.ts
+index 24d0923fab..af0134741f 100644
+--- a/apps/desktop/src/store/todos.test.ts
++++ b/apps/desktop/src/store/todos.test.ts
+@@ -5,9 +5,11 @@ import type { TodoItem } from '@/lib/todos'
+ import {
+   $retainedTodosBySession,
+   $todoOutcomeBySession,
++  $todoOutcomeSinceBySession,
+   $todoRevisionsBySession,
+   $todosBySession,
+   $todoThisTurnBySession,
++  $todoWaitingSessionIds,
+   clearActiveSessionTodos,
+   clearSessionTodos,
+   endTurnTodos,
+@@ -134,27 +136,59 @@ describe('turn boundaries (LOCAL PATCH S53)', () => {
+     expect($todoThisTurnBySession.get().s1).toBeUndefined()
+   })
+ 
+-  it('a turn ending with open steps marks the list waiting; a finished one clears the outcome', () => {
++  it('a turn ending with open steps marks the list paused (S68), with its start time; a finished one clears both', () => {
++    vi.useFakeTimers()
++    vi.setSystemTime(1_000_000)
+     setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'pending')], 1)
+     endTurnTodos('s1')
+-    expect($todoOutcomeBySession.get().s1).toBe('waiting')
++    expect($todoOutcomeBySession.get().s1).toBe('paused')
++    expect($todoOutcomeSinceBySession.get().s1).toBe(1_000_000)
+ 
+     setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'completed')], 2)
+     endTurnTodos('s1')
+     expect($todoOutcomeBySession.get().s1).toBeUndefined()
++    expect($todoOutcomeSinceBySession.get().s1).toBeUndefined()
++    vi.useRealTimers()
+   })
+ 
+-  it('keeps a stopped or failed outcome at turn end, and clears waiting when the next turn starts', () => {
++  it('keeps a stopped or failed outcome at turn end, and clears paused when the next turn starts', () => {
+     setSessionTodos('s1', [todo('a', 'in_progress')], 1)
+     setTodoOutcome('s1', 'stopped')
+     endTurnTodos('s1')
+     expect($todoOutcomeBySession.get().s1).toBe('stopped')
+ 
+-    setTodoOutcome('s1', 'waiting')
++    setTodoOutcome('s1', 'paused')
+     startTurnTodos('s1')
+     expect($todoOutcomeBySession.get().s1).toBeUndefined()
+   })
+ 
++  it('S68: a new turn drops the kept list\'s waiting flags, so a list-free reply brings it back paused', () => {
++    setSessionTodos('s1', [todo('a', 'completed'), { ...todo('b', 'in_progress'), waiting: true }], 1)
++    endTurnTodos('s1')
++    clearActiveSessionTodos('s1')
++    expect($retainedTodosBySession.get().s1?.[1].waiting).toBe(true)
++
++    startTurnTodos('s1')
++    expect($retainedTodosBySession.get().s1?.[1].waiting).toBeUndefined()
++
++    endTurnTodos('s1')
++    expect($todoOutcomeBySession.get().s1).toBe('paused')
++  })
++
++  it('S68: lists the session for the sidebar while a kept step is flagged waiting, not when stopped', () => {
++    setSessionTodos('s1', [todo('a', 'completed'), { ...todo('b', 'in_progress'), waiting: true }], 1)
++    endTurnTodos('s1')
++    clearActiveSessionTodos('s1')
++    expect($todoWaitingSessionIds.get()).toContain('s1')
++
++    setTodoOutcome('s1', 'stopped')
++    expect($todoWaitingSessionIds.get()).not.toContain('s1')
++
++    setTodoOutcome('s1', null)
++    setSessionTodos('s1', [todo('a', 'completed'), todo('b', 'in_progress')], 2)
++    expect($todoWaitingSessionIds.get()).not.toContain('s1')
++  })
++
+   it('a list restored from history is not this turn\'s list', () => {
+     restoreSessionTodosFromSnapshot('s1', { revision: 4, todos: [todo('a', 'completed')] }, false)
+ 
+diff --git a/apps/desktop/src/store/todos.ts b/apps/desktop/src/store/todos.ts
+index 0ad2ebe17f..3efa613e72 100644
+--- a/apps/desktop/src/store/todos.ts
++++ b/apps/desktop/src/store/todos.ts
+@@ -23,10 +23,13 @@ export const $retainedTodosBySession = atom<Record<string, TodoItem[]>>({})
+ 
+ // LOCAL PATCH (S46): how the last turn ended for a session whose list was still open, so
+ // the progress bar can turn red ("Stopped" / "Failed"). Cleared by the next authoritative todo write.
+-// LOCAL PATCH (S53): 'waiting' = the turn ended with steps still open (almost always a
+-// question to the user), so the bar stays, yellow, instead of being dropped.
+-export type TodoOutcome = 'failed' | 'stopped' | 'waiting'
++// LOCAL PATCH (S53): the turn ended with steps still open, so the bar stays instead of being
++// dropped. LOCAL PATCH (S68): that is 'paused' (slate), not "Waiting on you": yellow now
++// needs the agent's `waiting` flag or a blocking prompt (todo-progress.tsx todoProgressTone).
++export type TodoOutcome = 'failed' | 'paused' | 'stopped'
+ export const $todoOutcomeBySession = atom<Record<string, TodoOutcome>>({})
++/** LOCAL PATCH S68: when the current outcome was set (ms), for the age in the tag ("Paused · 2h"). */
++export const $todoOutcomeSinceBySession = atom<Record<string, number>>({})
+ /** LOCAL PATCH S53: the session's list was written during its latest turn (label "Tasks" rather than
+  *  "Previous tasks"). Set by live writes, cleared when a new turn starts or a list is only hydrated. */
+ export const $todoThisTurnBySession = atom<Record<string, true>>({})
+@@ -48,14 +51,21 @@ export function setTodoOutcome(sid: string, outcome: null | TodoOutcome) {
+   }
+ 
+   const current = $todoOutcomeBySession.get()
++  const since = $todoOutcomeSinceBySession.get()
+ 
+   if (outcome) {
+     if (current[sid] !== outcome) {
+       $todoOutcomeBySession.set({ ...current, [sid]: outcome })
++      $todoOutcomeSinceBySession.set({ ...since, [sid]: Date.now() })
+     }
+   } else if (Object.hasOwn(current, sid)) {
+     const { [sid]: _drop, ...rest } = current
+     $todoOutcomeBySession.set(rest)
++
++    if (Object.hasOwn(since, sid)) {
++      const { [sid]: _dropSince, ...restSince } = since
++      $todoOutcomeSinceBySession.set(restSince)
++    }
+   }
+ }
+ 
+@@ -105,13 +115,27 @@ export function startTurnTodos(sid: string) {
+   dropSessionTodos(sid, false)
+   setThisTurn(sid, false)
+ 
+-  if ($todoOutcomeBySession.get()[sid] === 'waiting') {
++  if ($todoOutcomeBySession.get()[sid] === 'paused') {
+     setTodoOutcome(sid, null)
+   }
++
++  // LOCAL PATCH S68: a new turn means the wait is over (the user answered, or work came back), so the
++  // kept snapshot drops its `waiting` flags. If this turn writes no list, the old one comes back as
++  // Paused rather than as a stale "Waiting on you".
++  const retained = $retainedTodosBySession.get()[sid]
++
++  if (retained?.some(item => item.waiting)) {
++    retainSessionTodos(
++      sid,
++      retained.map(({ waiting: _waiting, ...item }) => item)
++    )
++  }
+ }
+ 
+-/** LOCAL PATCH S53: the turn ended normally. A list with steps still open turns yellow ("Waiting on
+- *  you") unless it is already marked stopped/failed; a finished list clears any outcome. */
++/** LOCAL PATCH S53: the turn ended normally. A list with steps still open is kept (LOCAL PATCH S68:
++ *  marked 'paused'; the bar shows yellow only when a step is flagged waiting or a prompt blocks, and
++ *  "In background" while the session's background work runs) unless it is already stopped/failed; a
++ *  finished list clears any outcome. */
+ export function endTurnTodos(sid: string) {
+   if (!sid) {
+     return
+@@ -122,7 +146,7 @@ export function endTurnTodos(sid: string) {
+ 
+   if (todos && todoListActive(todos)) {
+     if (outcome !== 'failed' && outcome !== 'stopped') {
+-      setTodoOutcome(sid, 'waiting')
++      setTodoOutcome(sid, 'paused')
+     }
+   } else {
+     setTodoOutcome(sid, null)
+@@ -132,6 +156,44 @@ export function endTurnTodos(sid: string) {
+ export const todoListActive = (todos: readonly TodoItem[]) =>
+   todos.some(t => t.status === 'pending' || t.status === 'in_progress')
+ 
++let todoWaitingIds: readonly string[] = []
++
++/** LOCAL PATCH S68: STORED session ids (with lineage aliases) whose kept task list has a step flagged
++ *  `waiting` after the turn ended, so the sidebar dot shows "Waiting on you" (amber) like a blocking
++ *  prompt. A stopped/failed list doesn't count; a running turn outranks it in session-dot-state. */
++export const $todoWaitingSessionIds = computed(
++  [$todosBySession, $retainedTodosBySession, $todoOutcomeBySession, $sessionStates, $sessions],
++  (liveMap, retainedMap, outcomes, states, sessions) => {
++    const ids = new Set<string>()
++
++    for (const runtimeId of new Set([...Object.keys(liveMap), ...Object.keys(retainedMap)])) {
++      const todos = liveMap[runtimeId] ?? retainedMap[runtimeId]
++      const outcome = outcomes[runtimeId]
++
++      if (
++        !todos ||
++        outcome === 'failed' ||
++        outcome === 'stopped' ||
++        !todos.some(t => t.status === 'in_progress' && t.waiting)
++      ) {
++        continue
++      }
++
++      for (const alias of lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)) {
++        ids.add(alias)
++      }
++    }
++
++    const next = [...ids].sort()
++
++    if (next.length === todoWaitingIds.length && next.every((id, i) => id === todoWaitingIds[i])) {
++      return todoWaitingIds
++    }
++
++    return (todoWaitingIds = next)
++  }
++)
++
+ let todoProgress: Readonly<Record<string, string>> = {}
+ 
+ /** Live "X/Y" per STORED session id, for the sidebar's inbox cards. The live

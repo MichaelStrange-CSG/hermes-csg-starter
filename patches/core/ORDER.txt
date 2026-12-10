@@ -1,0 +1,17 @@
+10885bb4b371  attach-bytes-win-v0.23.5.patch
+61cc0ae6a24d  todo-progress-core-v0.23.5.patch
+09ef8eb5a400  todo-progress-desktop-v0.23.5.patch
+b9419694a82d  todo-progress-anim-desktop-v0.23.5.patch
+897fbcaea246  sticky-progress-core-v0.23.5.patch
+9e3934b9112f  sticky-progress-desktop-v0.23.5.patch
+eed70dc9b03e  chat-date-dividers-desktop-v0.23.5.patch
+505855dea598  chat-date-pin-desktop-v0.23.5.patch
+8dd4865c33ec  todo-waiting-background-core-v0.23.5.patch
+d723620e6e71  task-bar-states-core-v0.23.5.patch
+2b4adef41f29  task-bar-states-desktop-v0.23.5.patch
+1b1f95d077e6  desktop-notices-desktop-v0.23.5.patch
+580bf6ba0366  desktop-notices-i18n-v0.23.5.patch
+b04de08bd469  needs-you-glass-desktop-v0.23.5.patch
+4a94bce58a1d  background-dot-desktop-v0.23.5.patch
+7df66896b2d7  codex-progress-watchdog-v0.23.5.patch
+84e6730e240d  browser-render-fix-v0.23.5.patch

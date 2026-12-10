@@ -32,6 +32,10 @@ PLATFORM="Apple Silicon Mac"; [ "$(flag INTEL_MAC)" = 1 ] && PLATFORM="Intel Mac
   echo "| Stages completed | $DONE |"
   echo "| Model chosen | $(flag MODEL) (reasoning effort: $(flag EFFORT)) |"
   echo "| SOUL.md sizes (chars) | work: $(flag SOUL_work) · home: $(flag SOUL_home) |"
+  echo "| Patches | $(flag PATCHES) |"
+  echo "| Claude plugin | $(flag PLUGIN) |"
+  echo "| Office/OCR tools | $(flag BREW_TOOLS) $( [ -n "$(flag LIBREOFFICE)" ] && echo "(LibreOffice $(flag LIBREOFFICE))") |"
+  echo "| Nightly backup | job $(flag BACKUP_JOB); test run: $(flag BACKUP_TEST); background service: $(flag GATEWAY_SERVICE) |"
   echo
   echo "## System"
   echo '```'

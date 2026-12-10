@@ -1,0 +1,432 @@
+diff --git a/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx b/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx
+index 237f90414f..f96c3d49a9 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/date-divider.test.tsx
+@@ -2,7 +2,15 @@
+ import { render, screen } from '@testing-library/react'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
+ 
+-import { DateDivider, dayKey, dayKeyDate, formatDividerDate, groupDividerDays, relativeDayWord } from './date-divider'
++import {
++  DateDivider,
++  dayKey,
++  dayKeyDate,
++  formatDividerDate,
++  groupDividerDays,
++  relativeDayWord,
++  resolveDatePin
++} from './date-divider'
+ import type { MessageGroup } from './list'
+ 
+ describe('dayKey', () => {
+@@ -89,6 +97,40 @@ describe('groupDividerDays', () => {
+   })
+ })
+ 
++describe('resolveDatePin', () => {
++  const H = 28
++  const line = 4
++  const openers = (tops: number[]) => tops.map((top, i) => ({ day: `2026-11-0${i + 2}`, top }))
++
++  it('pins nothing while the first line is still below the pin line (top of the chat)', () => {
++    expect(resolveDatePin(openers([40, 900]), line, H)).toEqual({ day: '', shift: 0 })
++  })
++
++  it('pins the day whose line has reached the pin line', () => {
++    expect(resolveDatePin(openers([4, 900]), line, H)).toEqual({ day: '2026-11-02', shift: 0 })
++    expect(resolveDatePin(openers([-500, 900]), line, H)).toEqual({ day: '2026-11-02', shift: 0 })
++  })
++
++  it('pins the latest day that has passed, not an earlier one', () => {
++    expect(resolveDatePin(openers([-2000, -300, 600]), line, H)).toEqual({ day: '2026-11-03', shift: 0 })
++  })
++
++  it('lets the next day push the pinned line up, never down', () => {
++    // next line 10px below the pin line: pushed up by H - 10
++    expect(resolveDatePin(openers([-400, line + 10]), line, H)).toEqual({ day: '2026-11-02', shift: 10 - H })
++    // exactly one line height away: no push yet
++    expect(resolveDatePin(openers([-400, line + H]), line, H)).toEqual({ day: '2026-11-02', shift: 0 })
++  })
++
++  it('hands over to the next day once its line reaches the pin line', () => {
++    expect(resolveDatePin(openers([-400, line]), line, H)).toEqual({ day: '2026-11-03', shift: 0 })
++  })
++
++  it('handles no openers', () => {
++    expect(resolveDatePin([], line, H)).toEqual({ day: '', shift: 0 })
++  })
++})
++
+ describe('DateDivider', () => {
+   afterEach(() => {
+     vi.useRealTimers()
+diff --git a/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx b/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx
+index 0d6282ea9f..70d83056de 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/date-divider.tsx
+@@ -1,7 +1,18 @@
+ // LOCAL PATCH (chat date dividers, S56): a dated rule above the first
+ // turn of each local day in the transcript, so a long chat shows where today
+-// starts. Not upstream; drop this file and its two hooks in list.tsx to undo.
+-import { type FC, useEffect, useState } from 'react'
++// starts; the current day's line also pins to the top while you read that day.
++// Not upstream; drop this file and its hooks in list.tsx, use-sticky-prompt-clip.ts
++// and styles.css to undo.
++import {
++  type FC,
++  type MutableRefObject,
++  type ReactNode,
++  type RefObject,
++  useEffect,
++  useLayoutEffect,
++  useRef,
++  useState
++} from 'react'
+ 
+ import type { MessageGroup } from './list'
+ 
+@@ -122,7 +133,9 @@ function useTodayKey(): string {
+   return today
+ }
+ 
+-export const DateDivider: FC<{ day: string }> = ({ day }) => {
++/** The date line itself: hairline, caption, hairline. One fixed height so the
++ *  pinned copy and the in-flow copy line up exactly. */
++const DateDividerLine: FC<{ day: string }> = ({ day }) => {
+   const today = useTodayKey()
+   const date = dayKeyDate(day)
+ 
+@@ -136,7 +149,7 @@ export const DateDivider: FC<{ day: string }> = ({ day }) => {
+   return (
+     <div
+       aria-label={relative ? `${relative}, ${full}` : full}
+-      className="flex select-none items-center gap-2.5 pb-(--conversation-turn-gap) pt-1"
++      className="flex h-7 select-none items-center gap-2.5"
+       data-slot="aui_date-divider"
+       role="separator"
+     >
+@@ -154,3 +167,157 @@ export const DateDivider: FC<{ day: string }> = ({ day }) => {
+     </div>
+   )
+ }
++
++/** In the transcript, above the first turn of a day. */
++export const DateDivider: FC<{ day: string }> = ({ day }) => <DateDividerLine day={day} />
++
++/** Height of the pinned line, also handed to the sticky prompt as its extra offset. */
++export const DATE_PIN_HEIGHT = '1.75rem'
++
++/** Marks a transcript row that opens a day (read by the pin). */
++export const DATE_DAY_ATTR = 'data-date-day'
++
++export interface DatePinState {
++  day: string
++  /** px to move the pinned line up while the next day's line pushes it off (<= 0). */
++  shift: number
++}
++
++/**
++ * Which day is pinned. `openers` are the day-opening rows in transcript order
++ * with their top edge (viewport px); `line` is where the pinned line sits.
++ * A day pins once its own line reaches the pin line; the next day's line,
++ * when it comes within one line height, pushes it up.
++ */
++export function resolveDatePin(
++  openers: readonly { day: string; top: number }[],
++  line: number,
++  height: number
++): DatePinState {
++  let day = ''
++  let nextTop: null | number = null
++
++  for (const opener of openers) {
++    if (opener.top <= line + 0.5) {
++      day = opener.day
++    } else {
++      nextTop = opener.top
++
++      break
++    }
++  }
++
++  if (!day || nextTop === null) {
++    return { day, shift: 0 }
++  }
++
++  const gap = nextTop - line
++
++  return { day, shift: gap < height ? Math.min(0, gap - height) : 0 }
++}
++
++/**
++ * Keeps the pinned date line in step with scrolling. Writes the push-off shift
++ * straight to the overlay (no render per frame) and publishes, through
++ * `insetRef`, how far below the viewport top content must be clipped; the
++ * sticky-prompt clip reads it in the same frame (its scroll listener is
++ * registered after this one).
++ */
++export function useDatePin({
++  contentRef,
++  insetRef,
++  paneVisible,
++  pinRef,
++  rows,
++  scrollRef
++}: {
++  contentRef: RefObject<HTMLElement | null>
++  insetRef: MutableRefObject<number>
++  paneVisible: boolean
++  pinRef: RefObject<HTMLElement | null>
++  rows: ReactNode
++  scrollRef: RefObject<HTMLElement | null>
++}): string {
++  const [day, setDay] = useState('')
++  const measureRef = useRef<() => void>(() => {})
++
++  useLayoutEffect(() => {
++    const viewport = scrollRef.current
++    const content = contentRef.current
++    const pin = pinRef.current
++
++    if (!paneVisible || !viewport || !content || !pin) {
++      insetRef.current = 0
++
++      return
++    }
++
++    let frame = 0
++
++    const measure = () => {
++      frame = 0
++      const viewportTop = viewport.getBoundingClientRect().top
++      const offset = pin.offsetTop
++      const height = pin.offsetHeight
++
++      // Only day-opening rows carry the attribute: a handful per transcript,
++      // and each is a row's own outer box (never inside a skipped subtree).
++      const openers = Array.from(content.querySelectorAll<HTMLElement>(`[${DATE_DAY_ATTR}]`), element => ({
++        day: element.getAttribute(DATE_DAY_ATTR) ?? '',
++        top: element.getBoundingClientRect().top - viewportTop
++      }))
++
++      const next = resolveDatePin(openers, offset, height)
++      const transform = next.shift ? `translateY(${next.shift}px)` : ''
++
++      if (pin.style.transform !== transform) {
++        pin.style.transform = transform
++      }
++
++      insetRef.current = next.day ? offset + height + next.shift : 0
++      setDay(previous => (previous === next.day ? previous : next.day))
++    }
++
++    const schedule = () => {
++      if (!frame) {
++        frame = requestAnimationFrame(measure)
++      }
++    }
++
++    measureRef.current = measure
++    const sizes = new ResizeObserver(schedule)
++    sizes.observe(viewport)
++    sizes.observe(content)
++    viewport.addEventListener('scroll', schedule, { passive: true })
++    measure()
++
++    return () => {
++      viewport.removeEventListener('scroll', schedule)
++      sizes.disconnect()
++      cancelAnimationFrame(frame)
++
++      measureRef.current = () => {}
++      insetRef.current = 0
++    }
++  }, [contentRef, insetRef, paneVisible, pinRef, scrollRef])
++
++  // Rows changed (new turn, "Show earlier", session switch): re-read before paint.
++  useLayoutEffect(() => {
++    measureRef.current()
++  }, [rows])
++
++  return day
++}
++
++/** The pinned copy of the date line, laid over the top of the transcript. */
++export const DatePinOverlay: FC<{ day: string; pinRef: RefObject<HTMLDivElement | null> }> = ({ day, pinRef }) => (
++  <div
++    aria-hidden="true"
++    className="pointer-events-none absolute inset-x-0 z-10 h-7"
++    data-slot="aui_date-pin"
++    ref={pinRef}
++    style={{ top: 'var(--sticky-human-top)', visibility: day ? 'visible' : 'hidden' }}
++  >
++    <div className="mx-auto h-full w-full max-w-(--composer-width) px-6">{day && <DateDividerLine day={day} />}</div>
++  </div>
++)
+diff --git a/apps/desktop/src/components/assistant-ui/thread/list.tsx b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+index c8a910a3a5..a14f24e250 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/list.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+@@ -46,7 +46,15 @@ import { isSecondaryWindow } from '@/store/windows'
+ import { MessageRenderBoundary } from '../message-render-boundary'
+ import { PendingApprovalStack } from '../tool/approval'
+ 
+-import { DateDivider, dayKey, groupDividerDays } from './date-divider'
++import {
++  DATE_DAY_ATTR,
++  DATE_PIN_HEIGHT,
++  DateDivider,
++  DatePinOverlay,
++  dayKey,
++  groupDividerDays,
++  useDatePin
++} from './date-divider'
+ import { responseMessageRole, ResponseMessages } from './response-group'
+ import { holdSessionSwitching } from './session-switching'
+ import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
+@@ -489,6 +497,7 @@ const TurnRow = memo(function TurnRow({ components, dividerDay, group, resetKey,
+         virtualized && '[content-visibility:auto]'
+       )}
+       data-slot="aui_message-group"
++      {...(dividerDay ? { [DATE_DAY_ATTR]: dividerDay } : {})}
+     >
+       {/* LOCAL PATCH (S56): inside the group so the sticky-prompt clip treats it like the turn's content. */}
+       {dividerDay && <DateDivider day={dividerDay} />}
+@@ -1614,7 +1623,21 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+   }, [visibleGroups, components, dividerDays, rowKeySignature, structuralSignature, tailStart])
+ 
+   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
+-  useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows })
++  // LOCAL PATCH (S56): the current day's date line pins to the top; the clip
++  // below hides what scrolls under it. Must run before useStickyPromptClip.
++  const datePinRef = useRef<HTMLDivElement>(null)
++  const datePinInsetRef = useRef(0)
++
++  const pinnedDay = useDatePin({
++    contentRef,
++    insetRef: datePinInsetRef,
++    paneVisible,
++    pinRef: datePinRef,
++    rows,
++    scrollRef
++  })
++
++  useStickyPromptClip({ contentRef, scrollRef, paneVisible, pinInsetRef: datePinInsetRef, rows })
+ 
+   return (
+     <div
+@@ -1622,6 +1645,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+       style={
+         {
+           height: clampToComposer ? 'var(--thread-viewport-height)' : '100%',
++          // LOCAL PATCH (S56): sticky prompts park below the pinned date line.
++          '--thread-date-pin-height': renderEmpty ? '0px' : DATE_PIN_HEIGHT,
+           ...(secondaryWindow ? { '--sticky-human-top': secondaryTitlebarGap } : {})
+         } as CSSProperties
+       }
+@@ -1680,6 +1705,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+           )}
+         </div>
+       </div>
++      <DatePinOverlay day={renderEmpty ? '' : pinnedDay} pinRef={datePinRef} />
+     </div>
+   )
+ }
+diff --git a/apps/desktop/src/components/assistant-ui/thread/use-sticky-prompt-clip.ts b/apps/desktop/src/components/assistant-ui/thread/use-sticky-prompt-clip.ts
+index 2f7a192db1..af3972c892 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/use-sticky-prompt-clip.ts
++++ b/apps/desktop/src/components/assistant-ui/thread/use-sticky-prompt-clip.ts
+@@ -12,11 +12,13 @@ interface StickyPromptClipOptions {
+   contentRef: RefObject<HTMLElement | null>
+   scrollRef: RefObject<HTMLElement | null>
+   paneVisible: boolean
++  /** LOCAL PATCH (S56): px below the viewport top covered by the pinned date line (0 = none). */
++  pinInsetRef?: RefObject<number>
+   rows: ReactNode
+ }
+ 
+ /** Clip covered content instead of painting a solid rectangle over the glass. */
+-export function useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows }: StickyPromptClipOptions) {
++export function useStickyPromptClip({ contentRef, scrollRef, paneVisible, pinInsetRef, rows }: StickyPromptClipOptions) {
+   const controller = useRef<ReturnType<typeof observeStickyPromptClip> | null>(null)
+ 
+   useLayoutEffect(() => {
+@@ -30,12 +32,12 @@ export function useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows }
+     }
+ 
+     if (paneVisible && viewport && content) {
+-      controller.current ??= observeStickyPromptClip(viewport, content)
++      controller.current ??= observeStickyPromptClip(viewport, content, pinInsetRef)
+       // Reconcile before paint without tearing down surviving clips when a
+       // stream appends a message or the history window changes its rows.
+       controller.current.reconcile()
+     }
+-  }, [contentRef, scrollRef, paneVisible, rows])
++  }, [contentRef, scrollRef, paneVisible, pinInsetRef, rows])
+ 
+   useLayoutEffect(
+     () => () => {
+@@ -46,7 +48,7 @@ export function useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows }
+   )
+ }
+ 
+-function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement) {
++function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, pinInsetRef?: RefObject<number>) {
+   const observed = new Set<HTMLElement>()
+   const visible = new Set<HTMLElement>()
+   const clipped = new Set<HTMLElement>()
+@@ -57,7 +59,10 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement) {
+     const viewportTop = viewport.getBoundingClientRect().top
+     const next = new Map<HTMLElement, number>()
+     let activePrompt: HTMLElement | null = null
++    let activeRect: DOMRect | null = null
+     let exclusionBottom = viewportTop
++    // LOCAL PATCH (S56): the band under the pinned date line is clipped too.
++    const pinBottom = viewportTop + Math.max(0, pinInsetRef?.current ?? 0)
+ 
+     for (const group of visible) {
+       // Read only intersecting groups: measuring a skipped turn's descendants
+@@ -79,11 +84,19 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement) {
+       // out. Its exclusion region also covers preceding turns in the top gap.
+       if (!activePrompt || activePrompt.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING) {
+         activePrompt = prompt
++        activeRect = promptRect
+         exclusionBottom = promptRect.bottom
+       }
+     }
+ 
+-    if (activePrompt) {
++    exclusionBottom = Math.max(exclusionBottom, pinBottom)
++
++    // A prompt being pushed off slides up into the pinned date band: clip it there.
++    if (activePrompt && activeRect && activeRect.top < pinBottom) {
++      next.set(activePrompt, Math.min(activeRect.height, pinBottom - activeRect.top))
++    }
++
++    if (activePrompt || pinBottom > viewportTop) {
+       // Follow only the ancestor path to the active prompt. Other groups can
+       // be clipped whole, including old prompts and standalone assistant rows.
+       const collect = (element: HTMLElement) => {
+@@ -91,7 +104,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement) {
+           return
+         }
+ 
+-        if (element.contains(activePrompt)) {
++        if (activePrompt && element.contains(activePrompt)) {
+           for (const child of element.children) {
+             if (child instanceof HTMLElement) {
+               collect(child)
+diff --git a/apps/desktop/src/styles.css b/apps/desktop/src/styles.css
+index a842217623..ce8897bc10 100644
+--- a/apps/desktop/src/styles.css
++++ b/apps/desktop/src/styles.css
+@@ -1923,7 +1923,8 @@ body.guest-pointer-lock :is(webview, iframe) {
+ }
+ 
+ [data-slot='aui_user-message-root'] {
+-  --sticky-human-offset: calc(var(--sticky-human-top) + 1px);
++  /* LOCAL PATCH (S56): park below the pinned date line (0px when there is none). */
++  --sticky-human-offset: calc(var(--sticky-human-top) + var(--thread-date-pin-height, 0px) + 1px);
+   top: var(--sticky-human-offset);
+ }
+ 

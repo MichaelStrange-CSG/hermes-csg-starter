@@ -1,0 +1,80 @@
+diff --git a/tests/tools/test_browser_use_shot.py b/tests/tools/test_browser_use_shot.py
+index 6d5883d88d2c6c7f942da0ae9150df74d739c4d7..5047ae483b20d27c2f709a33fda1b6ffd04be279 100644
+--- a/tests/tools/test_browser_use_shot.py
++++ b/tests/tools/test_browser_use_shot.py
+@@ -115,7 +115,12 @@ def test_hidden_tab_screenshot_on_the_users_chrome_never_switches_their_tab(run_
+     # a pathlib.Path on the jpeg fallback, where the extension decides the re-encode
+     code = "from pathlib import Path\nprint(capture_screenshot(Path({shot!r})))" if as_path else \
+         "print(capture_screenshot({shot!r}))"
+-    result, shot, calls = run_exec(True, code=code)
++    # LOCAL PATCH S34: a headless private browser is activated (test below); a visible window is the case
++    # where a human may be watching, so this test runs headed.
++    import tools.browser_session_cloud as _bsc
++    from unittest import mock as _mock
++    with _mock.patch.object(_bsc, "is_headed_mode", lambda: True):
++        result, shot, calls = run_exec(True, code=code)
+ 
+     assert result.get("success") is True, result.get("stderr") or result
+     with Image.open(shot) as img:
+@@ -144,7 +149,11 @@ def test_hidden_tab_screenshot_on_a_cloud_browser_is_brought_to_front(run_exec,
+ 
+ @pytest.mark.parametrize("cloud", [True, False], ids=["cloud", "local"])
+ def test_new_tab_is_brought_to_front_only_on_a_cloud_browser(run_exec, cloud):
+-    result, _, calls = run_exec(True, cloud=cloud, code="print('TAB', new_tab())")
++    # LOCAL PATCH S34: the local case runs headed (a window someone may watch); headless is activated.
++    import tools.browser_session_cloud as _bsc
++    from unittest import mock as _mock
++    with _mock.patch.object(_bsc, "is_headed_mode", lambda: True):
++        result, _, calls = run_exec(True, cloud=cloud, code="print('TAB', new_tab())")
+ 
+     assert result.get("success") is True, result.get("stderr") or result
+     assert "TAB T2" in result.get("output", "") + result.get("stdout", ""), result
+@@ -171,3 +180,23 @@ def test_autospawn_route_activates_only_when_the_harness_actually_reached_cloud(
+     assert result.get("success") is True, result.get("stderr") or result
+     activations = [c["targetId"] for c in calls if c["method"] == "Target.activateTarget"]
+     assert activations == (["T1", "T2"] if daemon_kind == "cloud" else []), calls
++
++
++def test_s34_headless_private_local_browser_activates_hidden_tab(run_exec):
++    """LOCAL PATCH S34: Hermes' own headless Chromium has no window to watch, so a hidden tab is brought
++    to the front and the png arrives instead of the jpeg fallback."""
++    import tools.browser_session_cloud as _bsc
++    from unittest import mock as _mock
++    with _mock.patch.object(_bsc, "is_headed_mode", lambda: False):
++        result, shot, calls = run_exec(True)
++    assert result.get("success") is True, result.get("stderr") or result
++    assert "Target.activateTarget" in [c["method"] for c in calls], calls
++
++
++def test_s34_headless_private_local_browser_new_tab_comes_to_front(run_exec):
++    import tools.browser_session_cloud as _bsc
++    from unittest import mock as _mock
++    with _mock.patch.object(_bsc, "is_headed_mode", lambda: False):
++        result, _, calls = run_exec(True, code="print('TAB', new_tab())")
++    assert result.get("success") is True, result.get("stderr") or result
++    assert {"method": "Target.activateTarget", "timeout": 5.0, "targetId": "T2"} in calls, calls
+diff --git a/tools/browser_use_cli.py b/tools/browser_use_cli.py
+index d1a91145ef6d64188fbfb4d00732714813f1f509..ac279420477ace935a101390a9ca57035c53b8cf 100644
+--- a/tools/browser_use_cli.py
++++ b/tools/browser_use_cli.py
+@@ -830,7 +830,19 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
+     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
+     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
+     from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+-    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
++    activate = env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER
++    # LOCAL PATCH (S34, browser tab activation; refreshed for v0.23.0): the harness
++    # opens every tab with background=True, and a background tab in headless Chromium never paints (no rAF,
++    # screenshots fall back to jpeg or hang, SPAs never bootstrap). Upstream activates only on cloud
++    # browsers. A private Hermes-launched local Chromium (not the real profile, not a shared/persistent
++    # profile, not Lightpanda) running headless is exclusive to this session and has no window anyone can
++    # watch: activate there too. A headed window (browser.headed) keeps upstream's never-switch rule.
++    if activate == ACTIVATE_NEVER and private_browser and local_engine == "local":
++        from tools.browser_session_cloud import is_headed_mode
++        if not _quiet(is_headed_mode, True):
++            from tools.browser_use_shot import ACTIVATE_ALWAYS
++            activate = ACTIVATE_ALWAYS
++    cmd = harness_command(cmd, activate=activate)
+ 
+     workspace = _workspace_dir(task_id)
+     if workspace:

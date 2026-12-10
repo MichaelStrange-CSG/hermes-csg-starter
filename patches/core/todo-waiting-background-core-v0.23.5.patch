@@ -1,0 +1,50 @@
+diff --git a/tests/tools/test_todo_weights.py b/tests/tools/test_todo_weights.py
+index ed47c6de1f..fe0e5c2112 100644
+--- a/tests/tools/test_todo_weights.py
++++ b/tests/tools/test_todo_weights.py
+@@ -100,3 +100,13 @@ def test_error_flag_set_cleared_and_dropped_on_cancel():
+     assert "error" not in out["todos"][0]
+     props = TODO_SCHEMA["parameters"]["properties"]["todos"]["items"]["properties"]
+     assert props["error"]["type"] == "boolean"
++
++
++def test_waiting_guidance_excludes_background_work():
++    """LOCAL PATCH S60: waiting means the user has to act, not background work."""
++    desc = TODO_SCHEMA["description"]
++    assert "only when the user has to act" in desc
++    assert "background work can finish" in desc and "leave waiting off" in desc
++    assert "Before you stop to wait for the user" not in desc
++    props = TODO_SCHEMA["parameters"]["properties"]["todos"]["items"]["properties"]
++    assert "not while background work runs" in props["waiting"]["description"]
+diff --git a/tools/todo_tool.py b/tools/todo_tool.py
+index d5bed45167..b4a9acdfc1 100644
+--- a/tools/todo_tool.py
++++ b/tools/todo_tool.py
+@@ -305,10 +305,14 @@ TODO_SCHEMA = {
+         "Give each item a weight (1-100) for its relative effort, so the "
+         "progress bar is honest: a quick check or edit 1, a normal step 2-5, "
+         "the big step of the job (a long build, an investigation) 10-30. Re-weight with merge when a step turns out "
+-        "bigger or smaller (the bar may move back; that is expected). Before "
+-        "you stop to wait for the user (a question, an approval, their OK to "
+-        "go on), set waiting: true on the in_progress item; set it false or "
+-        "move on when work resumes. "
++        "bigger or smaller (the bar may move back; that is expected). "
++        # LOCAL PATCH S60: waiting means the user has to act, not background work.
++        "Set waiting: true on the in_progress item only when the user has to "
++        "act before work can go on (a question, an approval, their OK to go "
++        "on); set it false or move on when work resumes. Ending your turn so "
++        "background work can finish (a delegated subagent, a background "
++        "process, a scheduled job) is not waiting on the user: leave waiting "
++        "off so the step shows as still running. "
+         # LOCAL PATCH S53: per-step error.
+         "When one step hits an error but the job goes on (you retry, work around it or move "
+         "past it), set error: true on that step and keep it in the list instead of cancelling "
+@@ -346,7 +350,7 @@ TODO_SCHEMA = {
+                         },
+                         "waiting": {
+                             "type": "boolean",
+-                            "description": "true while the in_progress item is paused waiting on the user."
++                            "description": "true only while the in_progress item is paused until the user acts (not while background work runs)."
+                         },
+                         "error": {
+                             "type": "boolean",
